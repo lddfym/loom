@@ -1,0 +1,31 @@
+{
+  "default": "ducc",
+  "providers": {
+    "ducc": {
+      "type": "claude",
+      "command": "ducc",
+      "default_model": "DeepSeek-V4.1-Flash",
+      "models": ["DeepSeek-V4.1-Flash"],
+      "permission_mode": "bypassPermissions"
+    },
+    "claude": {
+      "type": "claude",
+      "command": "claude",
+      "default_model": "sonnet",
+      "models": ["sonnet", "opus", "haiku"],
+      "permission_mode": "bypassPermissions"
+    },
+    "codex": {
+      "type": "codex",
+      "command": "codex",
+      "permission_mode": "workspace-write"
+    },
+    "claude-plan": {
+      "type": "claude",
+      "command": "claude",
+      "default_model": "opus",
+      "models": ["sonnet", "opus"],
+      "permission_mode": "plan"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "default": "main",
+  "agents": [
+    {
+      "name": "main",
+      "provider": "ducc",
+      "description": "generalist; chairs the session"
+    },
+    {
+      "name": "reviewer",
+      "provider": "ducc",
+      "description": "strict reviewer; reads before agreeing",
+      "system_prompt_file": "reviewer.md"
+    },
+    {
+      "name": "planner",
+      "provider": "ducc",
+      "model": "DeepSeek-V4.1-Flash",
+      "description": "breaks work into independently verifiable steps"
+    }
+  ]
+}

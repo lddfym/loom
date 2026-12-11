@@ -1,0 +1,5 @@
+bin/
+research/repos/
+.loom/
+*.test
+coverage.out
