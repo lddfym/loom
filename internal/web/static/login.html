@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · Loom</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/login.js"></script>
+<body class="login">
+<form id="login" method="post">
+ <div class="brand"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#126653"/><path d="M7 11L15 23L22 11M12 11L20 23L27 11" fill="none" stroke="#efffd1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Loom</div>
+ <h1>登录工作台</h1>
+ <label>访问密码<input id="password" type="password" autocomplete="current-password" required autofocus></label>
+ <p>密码保存在开发机的 Loom 数据目录中，默认文件为 <code>.loom/web.password</code>。</p>
+ <div role="alert" id="loginError"></div>
+ <button class="primary">登录</button>
+</form>
+</body>
+</html>

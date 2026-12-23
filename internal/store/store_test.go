@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"loom/internal/domain"
+	"loom/internal/collaboration"
 )
 
 func TestSessionLifecycle(t *testing.T) {
@@ -15,7 +15,7 @@ func TestSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := s.CreateSession(NewSession{Title: "first"})
+	sess, err := s.CreateSession(collaboration.SessionSpec{Title: "first"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +45,9 @@ func TestSessionLifecycle(t *testing.T) {
 
 func TestAppendAssignsMonotonicSequence(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sess, _ := s.CreateSession(NewSession{})
+	sess, _ := s.CreateSession(collaboration.SessionSpec{})
 	for i := 1; i <= 3; i++ {
-		m, err := s.AppendMessage(domain.Message{SessionID: sess.ID, Role: "user", Text: "m"})
+		m, err := s.AppendMessage(collaboration.Message{SessionID: sess.ID, Role: "user", Text: "m"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,8 +78,8 @@ func TestAppendAssignsMonotonicSequence(t *testing.T) {
 
 func TestEventsAndValidation(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sess, _ := s.CreateSession(NewSession{})
-	if _, err := s.AppendEvent(domain.TurnEvent{SessionID: sess.ID, Type: "turn.start"}); err != nil {
+	sess, _ := s.CreateSession(collaboration.SessionSpec{})
+	if _, err := s.AppendEvent(collaboration.TurnEvent{SessionID: sess.ID, Type: "turn.start"}); err != nil {
 		t.Fatal(err)
 	}
 	events, err := s.ListEvents(sess.ID, 0)

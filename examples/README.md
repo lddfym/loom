@@ -1,34 +1,9 @@
-# Examples
+# Loom configuration examples
 
-Copy these into your Loom home (default `./.loom/`, created on first run):
+Use the [setup guide](../README.md#快速开始) to connect a Runtime.
 
-```bash
-mkdir -p .loom
-cp examples/providers.json examples/agents.json examples/reviewer.md .loom/
-```
+- On the Server, place `agents.json` and `reviewer.md` in the Server home. The three initial agents inherit the default Runtime. To pin an agent to a machine, set its `provider` to an authorized Runtime name.
+- On the execution machine, place `providers.json` in the Runtime home. Adjust the commands and models for that machine. Use `loom-runtime --list` to preview candidates and `--harness` to select which ones to offer.
+- In the Web workspace, start a session and send `@reviewer 评审 internal/collaboration/turn.go 的错误处理`.
 
-- `providers.json` — three CLI instances: `ducc` (Claude-compatible), `claude`, `codex`,
-  plus a `claude-plan` instance pinned to read-only planning. Adjust `command` to what
-  is on your `PATH`.
-- `agents.json` — `main` (chair), `reviewer` (strict, persona file), `planner`.
-  `system_prompt_file` is resolved relative to the config file.
-- `reviewer.md` — the persona referenced above.
-
-After copying, verify:
-
-```bash
-loom providers
-loom agents
-loom chat
-```
-
-```text
-main> @reviewer 读一下 internal/engine/turn.go，指出最弱的一个假设
-reviewer> ...
-reviewer> @@planner: 把这个假设拆成三个可独立验证的步骤
-[planner (delegated)]
-...
-```
-
-Note: a provider instance marked `missing` is fine — Loom reports it and refuses turns
-only when that provider is actually selected.
+Keep existing local configuration if it already contains your own agents or commands.

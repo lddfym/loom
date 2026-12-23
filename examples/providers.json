@@ -5,15 +5,11 @@
       "type": "claude",
       "command": "ducc",
       "default_model": "DeepSeek-V4.1-Flash",
-      "models": ["DeepSeek-V4.1-Flash"],
-      "permission_mode": "bypassPermissions"
+      "models": ["DeepSeek-V4.1-Flash"]
     },
     "claude": {
       "type": "claude",
-      "command": "claude",
-      "default_model": "sonnet",
-      "models": ["sonnet", "opus", "haiku"],
-      "permission_mode": "bypassPermissions"
+      "command": "claude"
     },
     "codex": {
       "type": "codex",

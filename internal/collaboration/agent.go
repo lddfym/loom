@@ -1,0 +1,314 @@
+package collaboration
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"loom/internal/knowledge"
+	"loom/internal/runtime"
+)
+
+// Catalog combines global agent profiles with independently managed resources.
+type Catalog struct {
+	Machines map[string]runtime.Settings `json:"machines,omitempty"`
+	Agents   map[string]Agent            `json:"agents"`
+	knowledge.Resources
+}
+
+type Experience struct {
+	Conditions string `json:"conditions,omitempty"`
+	Text       string `json:"text"`
+	Source     string `json:"source"`
+}
+
+// Agent is a reusable identity. Sessions hold references and local overrides.
+type Agent struct {
+	Optional    Options               `json:"optional,omitempty"`
+	Experience  map[string]Experience `json:"experience,omitempty"`
+	Knowledge   []string              `json:"knowledge,omitempty"`
+	Tags        []string              `json:"tags,omitempty"`
+	Description string                `json:"description,omitempty"`
+	Prompt      string                `json:"prompt,omitempty"`
+	Provider    string                `json:"provider,omitempty"`
+	Model       string                `json:"model,omitempty"`
+	Skills      []string              `json:"skills,omitempty"`
+	Tools       []string              `json:"tools,omitempty"`
+	Spawn       []string              `json:"spawn,omitempty"`
+}
+
+// AgentState is the current engine binding for one agent in one session.
+type AgentState struct {
+	Profile  string   `json:"profile,omitempty"`
+	Creator  string   `json:"creator,omitempty"`
+	Cwd      string   `json:"cwd,omitempty"`
+	Harness  string   `json:"harness,omitempty"`
+	Prompt   string   `json:"prompt,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Skills   []string `json:"skills"`
+	Tools    []string `json:"tools"`
+	Provider string   `json:"provider,omitempty"`
+	Model    string   `json:"model,omitempty"`
+}
+
+func names(s *Session) []string {
+	out := make([]string, 0, len(s.Agents))
+	for name := range s.Agents {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Member is the effective binding shown to the user, without private instructions.
+type Member struct{ Name, Description, Provider, Model string }
+
+// Members keeps configured order and appends session-only participants.
+func (e *Engine) Members(s *Session, c Catalog) []Member {
+	var out []Member
+	add := func(name, desc string, state AgentState) {
+		profile := c.Agents[state.Profile]
+		if state.Profile != "" {
+			desc = profile.Description
+		}
+		a := e.resolveDefaults(state, profile)
+		out = append(out, Member{name, desc, a.Provider, a.Model})
+	}
+	for _, a := range e.cfg.Agents {
+		if s == nil {
+			add(a.Name, a.Description, AgentState{Provider: a.Provider, Model: a.Model, Profile: a.Profile})
+		} else if st, ok := s.Agents[a.Name]; ok {
+			add(a.Name, a.Description, st)
+		}
+	}
+	if s != nil {
+		for _, name := range names(s) {
+			if !e.cfg.HasAgent(name) {
+				add(name, "", s.Agents[name])
+			}
+		}
+	}
+	return out
+}
+
+func cleanTags(tags []string) []string {
+	var out []string
+	for _, t := range tags {
+		if t = strings.TrimSpace(t); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (e *Engine) SetTeam(id string, limit int, tags []string) error {
+	return e.store.UpdateSession(id, func(s *Session) error {
+		if limit < len(s.Agents) {
+			return fmt.Errorf("人数上限不能低于现有的 %d 名助手", len(s.Agents))
+		}
+		s.MaxAgents = limit
+		s.Tags = cleanTags(tags)
+		return nil
+	})
+}
+
+func (e *Engine) SaveCatalog(c Catalog) error {
+	if c.Agents == nil {
+		return errors.New("缺少助手列表")
+	}
+	if err := c.Resources.Validate(); err != nil {
+		return err
+	}
+	for k, r := range c.Agents {
+		if !validAgentToken(k) || k == "use" || k == "spawn" || k == "invite" || e.cfg.HasAgent(k) {
+			return fmt.Errorf("全局助手名 %q 无效或与初始助手重名", k)
+		}
+		for business, exp := range r.Experience {
+			if strings.TrimSpace(business) == "" || strings.TrimSpace(exp.Text) == "" || len(exp.Text) > 4096 || exp.Source == "" {
+				return fmt.Errorf("助手 %s 的经验需要业务、依据与简洁摘要", k)
+			}
+		}
+		if r.Provider != "" {
+			if e.providers[r.Provider] == nil {
+				return fmt.Errorf("未知执行机 %q", r.Provider)
+			}
+		}
+		if _, err := permissions(c, AgentState{Profile: k}); err != nil {
+			return err
+		}
+	}
+	sessions, err := e.ListSessions()
+	if err != nil {
+		return err
+	}
+	for _, s := range sessions {
+		for name, a := range s.Agents {
+			if _, err := permissions(c, a); err != nil {
+				return fmt.Errorf("会话 %s 的 @%s: %w", s.Title, name, err)
+			}
+		}
+	}
+	for name, m := range c.Machines {
+		if m.Limit < 0 || len(m.Label) > 128 || strings.ContainsRune(m.Cwd, 0) {
+			return fmt.Errorf("无效机器设置 %s", name)
+		}
+		for _, v := range m.Limits {
+			if v < 0 {
+				return errors.New("并发上限不能为负")
+			}
+		}
+	}
+	if err := e.store.SaveCatalog(c); err != nil {
+		return err
+	}
+	e.ConfigureMachines(c)
+	return nil
+}
+
+func (e *Engine) ConfigureMachines(c Catalog) {
+	for name, runner := range e.providers {
+		runner.ConfigureMachine(c.Machines[name])
+	}
+}
+
+// nil uses profile defaults. An explicit empty list removes all grants.
+func permissions(c Catalog, a AgentState) (Agent, error) {
+	r, ok := c.Agents[a.Profile]
+	if a.Profile != "" && !ok {
+		return r, fmt.Errorf("找不到全局助手 %q", a.Profile)
+	}
+	if a.Skills != nil {
+		r.Skills = a.Skills
+		r.Optional.Skills = nil
+	}
+	if a.Tools != nil {
+		r.Tools = a.Tools
+		r.Optional.Tools = nil
+	}
+	if err := c.Resources.Check(nil, r.Optional.Skills, r.Optional.Tools); err != nil {
+		return r, err
+	}
+	for _, model := range r.Optional.Models {
+		if strings.TrimSpace(model) == "" || strings.HasPrefix(model, "-") {
+			return r, errors.New("无效的可选模型")
+		}
+	}
+	if err := c.Resources.Check(r.Knowledge, r.Skills, r.Tools); err != nil {
+		return r, err
+	}
+	for _, k := range r.Spawn {
+		if _, ok := c.Agents[k]; !ok {
+			return r, fmt.Errorf("找不到可创建的全局助手 %q", k)
+		}
+	}
+	return r, nil
+}
+
+func subset(grants, requested []string) bool {
+	for _, name := range requested {
+		if !slices.Contains(grants, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// Recheck the entire creation chain on use, including after profile edits.
+func grants(c Catalog, s *Session, a AgentState) (Agent, error) {
+	profile, err := permissions(c, a)
+	if err != nil {
+		return profile, err
+	}
+	child := profile
+	for depth := 0; a.Creator != ""; depth++ {
+		parent, ok := s.Agents[a.Creator]
+		if !ok || depth >= len(s.Agents) {
+			return profile, errors.New("无效的创建关系")
+		}
+		p, err := permissions(c, parent)
+		if err != nil {
+			return profile, err
+		}
+		if !slices.Contains(p.Spawn, a.Profile) || !subset(p.Skills, child.Skills) || !subset(p.Tools, child.Tools) || !subset(p.Spawn, child.Spawn) || !subset(p.Knowledge, child.Knowledge) ||
+			!subset(p.Optional.Tools, child.Optional.Tools) || !subset(p.Optional.Skills, child.Optional.Skills) || !subset(p.Optional.Models, child.Optional.Models) {
+			return profile, fmt.Errorf("@%s 无权创建全局助手 %s 或授予其所需能力", a.Creator, a.Profile)
+		}
+		a, child = parent, p
+	}
+	return profile, nil
+}
+
+func (e *Engine) SaveAgent(id, name string, a AgentState, create bool) error {
+	if e.Active(id) {
+		return ErrBusy
+	}
+	a.Creator = ""
+	return e.saveAgent(id, name, a, create)
+}
+
+func (e *Engine) saveAgent(id, name string, a AgentState, create bool) error {
+	if !validAgentToken(name) || name == "use" || name == "spawn" || name == "invite" {
+		return errors.New("助手名仅支持字母、数字、短横线和下划线，use、spawn、invite 为保留名")
+	}
+	c, err := e.store.Catalog()
+	if err != nil {
+		return err
+	}
+	return e.store.UpdateSession(id, func(s *Session) error {
+		old, exists := s.Agents[name]
+		if exists && create {
+			return fmt.Errorf("助手 @%s 已存在", name)
+		}
+		if !exists && !create {
+			return fmt.Errorf("找不到助手 @%s", name)
+		}
+		if create && len(s.Agents) >= s.MaxAgents {
+			return fmt.Errorf("创建 @%s 失败，会话人数已达上限 %d", name, s.MaxAgents)
+		}
+		if !create {
+			a.Creator = old.Creator
+		}
+		if create && a.Creator != "" {
+			_, parent, err := e.resolveAgent(s, a.Creator, c)
+			if err != nil {
+				return err
+			}
+			a.Provider, a.Cwd, a.Harness = parent.Provider, parent.Cwd, parent.Harness
+		}
+		profile, err := grants(c, s, a)
+		if err != nil {
+			return err
+		}
+		if machine := e.resolveDefaults(a, profile).Provider; machine != "" && e.providers[machine] == nil {
+			return unknownMachine(machine)
+		}
+		a.Tags = cleanTags(a.Tags)
+		if old.Cwd != a.Cwd || old.Harness != a.Harness || old.Profile != a.Profile {
+			for k, t := range s.Threads {
+				if t.Agent == name {
+					delete(s.Threads, k)
+				}
+			}
+		}
+		s.Agents[name] = a
+		return nil
+	})
+}
+
+func (e *Engine) spawn(s *Session, from, body string) (string, string, error) {
+	profile, rest, ok := cutAddress(body)
+	name, text, valid := cutAddress(rest)
+	if !ok || !valid {
+		return "", "", errors.New("格式为 @spawn 全局助手名 助手名 任务")
+	}
+	if err := e.saveAgent(s.ID, name, AgentState{Profile: profile, Creator: from}, true); err != nil {
+		return "", "", err
+	}
+	updated, err := e.store.GetSession(s.ID)
+	if err != nil {
+		return "", "", err
+	}
+	s.Agents = updated.Agents
+	return name, text, nil
+}

@@ -1,8 +1,10 @@
 # 工作流
 
-> 工作流是**数据，不是代码**：新增或修改流程不需要改二进制。它由两部分组成：
+> 项目和全局工作流可直接修改，无需重新编译。内置模板随程序编译发布。每份工作流包含
 > **工作流程**（步骤、检查点、完成定义）与**工作目录设计**（文件布局、追加还是重写、
 > 如何交接）。
+
+在会话中选择「无工作流」或使用保留名 `none` 时，Loom 跳过工作流正文，保留会话信息与助手指令。
 
 ## 1. 文件格式
 
@@ -38,25 +40,21 @@ frontmatter 是刻意裁剪的 YAML 子集，只识别四个键，均为 `key: v
 ```
 <cwd>/.loom/workflows/*.md      项目级（随仓库走）
 <loom home>/workflows/*.md      全局（跨项目）
-workflows/*.md                  内置（go:embed）
+internal/knowledge/builtin/*.md  内置（go:embed）
 ```
 
-`loom workflows --cwd DIR` 显示来源。`/workflow <name>` 或 `loom chat -w <name>`
-切换当前会话的工作流；切换后下一轮生效，并触发原生线程以同一 resume id 重开
-（系统提示变了，指纹随之变化）。
+在 Web 输入框下方选择工作流。切换从下一轮生效，原生线程可用时按原生 ID 恢复。
 
 ## 3. 内置工作流
 
 | 名称 | 用途 | 关键约束 |
 | --- | --- | --- |
 | `default` | 日常编码、问答、探索 | 先读后写；journal 一行；结束时说清验证了什么 |
-| `task-rsi` | 多步实现/调试/调研，方法本身也重要 | frame → plan → 追加证据 → checkpoint → verify → retro |
-| `architecture-rsi` | Loom 自身架构审查与演进 | 只读提案与写实现分离；必须删东西或说明为何纯增量 |
 | `review` | 只读评审 | 不改文件；结论必须有可复现的输入/状态 |
 
 ## 4. 工作目录设计（最重要的部分）
 
-`loom init [DIR]` 生成并保证幂等：
+创建会话且未填写项目目录时，Server 自动生成以下结构。重复初始化会保留已有文件。
 
 ```
 WORKSPACE.md          稳定概览，极少修改
@@ -80,7 +78,7 @@ decisions.md          追加式决策记录：日期、决定、原因、否决�
 ### journal 行示例
 
 ```json
-{"ts":"2026-12-04T18:20:00Z","task":"t-42","event":"frame","goal":"修复流式输出丢字","done_when":"go test ./internal/provider/claude -run TestStream 通过","risk":"假 CLI 与真实帧不一致"}
+{"ts":"2026-12-04T18:20:00Z","task":"t-42","event":"frame","goal":"修复流式输出丢字","done_when":"go test ./internal/harness/claude -run TestConversationHandshakeAndTurn 通过","risk":"假 CLI 与真实帧不一致"}
 {"ts":"2026-12-04T18:31:00Z","task":"t-42","event":"verify","command":"go test ./...","exit":0}
 ```
 
@@ -89,7 +87,7 @@ decisions.md          追加式决策记录：日期、决定、原因、否决�
 
 ## 5. 系统提示如何拼装
 
-`workflow.BuildSystemPrompt` 生成的稳定文本（顺序固定）：
+`collaboration.BuildSystemPrompt` 生成的稳定文本（顺序固定）：
 
 ```
 You are "<agent>" — <description>.
@@ -100,7 +98,7 @@ Session / Working directory / Agents in this session
 共享 transcript 是事实源；回答要自包含
 
 ## Talking to other agents        （仅多 agent）
-@@<agent>: <message> 的规则与限制
+@<agent>: <message> 的规则与限制
 
 ## Active workflow: <name> (v<version>)
 <description>
@@ -110,56 +108,24 @@ Session / Working directory / Agents in this session
 先验证再断言；持久状态写文件；只追加；读最小切片；冲突时提出更小的改动
 ```
 
-这段文本参与 conversation 指纹。persona、工作流、cwd、权限模式任一变化都会导致
-原生线程重开（带 resume id），但 transcript 不丢。
+每轮执行前重新读取工作流并拼装指令。切换工作流可沿用原生线程。比如 `review` 要求只读评审，实际工具权限仍由本轮授权和执行机配置决定。
 
-## 6. 自总结工作流（task RSI）
+## 6. 写一份新工作流
 
-不需要预先设计所有流程。跑完一个任务后：
-
-```bash
-loom rsi distill last --name my-task
-```
-
-它读取会话 transcript，让模型输出一份带 frontmatter 的工作流草案，写到：
-
-- 仓库有 `.loom/` → `<repo>/.loom/workflows/<name>.md`
-- 否则 → `<loom home>/workflows/<name>.md`
-
-已存在的文件默认不覆盖（加时间戳），`--force` 才覆盖。草案**不会自动启用**：
-人工 review 后用 `-w <name>` 或 `/workflow <name>` 选择。
-
-判断一份草案是否值得留下：
-
-- 它是否减少了重复解释（每次都要重新交代的步骤）？
-- 它是否规定了目录与追加策略，而不只是“要仔细”？
-- 它的完成定义是否可被一条命令验证？
-- 删掉它，任务会变慢吗？如果不会，就不要留。
-
-## 7. 写一份新工作流
+在项目的 `.loom/workflows/check.md` 中写入以下内容。
 
 ```markdown
 ---
-name: migrate
-description: Schema migration with reversible steps
-when_to_use: Any change to persisted data layout
+name: check
+description: 复现故障并验证修复
+when_to_use: 已有可复现的错误报告
 version: 1
 ---
 
-## Workflow: migrate
-
-### Working flow
-1. Write the old→new mapping in `notes/migrate-<date>.md`.
-2. Add a reader that accepts both shapes; verify with a fixture.
-3. Backfill in batches; append one journal line per batch.
-4. Only then delete the old reader.
-5. `done_when`: a fresh process reads a migrated fixture; rollback command documented.
-
-### Working directory design
-- `notes/migrate-<date>.md` — mapping and rollback, append-only
-- `.loom/journal.jsonl` — one line per batch: `{batch, rows, errors}`
-- Do not read the whole migration log; `tail` the last batch.
+1. 用最小输入复现问题，记录预期结果和实际结果。
+2. 添加能触发该问题的测试，确认它在修复前失败。
+3. 修复后重跑该测试和相关测试，报告命令与结果。
+4. 将复现命令和验证结果追加到 .loom/journal.jsonl，长输出放在 notes/。
 ```
 
-要点：**步骤可验证、目录有约定、失败可恢复**。不要写“要小心”“要全面”这类无法执行的
-形容词。
+在新建会话时选择对应的 Server 项目目录，在工作流列表中选择 `check`。

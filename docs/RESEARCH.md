@@ -1,7 +1,7 @@
 # 调研结论
 
 > 原始笔记（含 `path:line` 证据与 UNVERIFIED 标注）在 [`research/`](../research/)：
-> `notes-protocols.md`、`notes-orchestration.md`、`notes-workflow-rsi.md`。
+> `notes-protocols.md`、`notes-orchestration.md`、`notes-workflow.md`。
 > 本文只保留影响 Loom 设计的结论。
 
 ## 1. 调研范围
@@ -13,7 +13,7 @@
 | `openai/codex` | `exec --json` 与 app-server JSON-RPC | 第二期适配器；app-server 是升级路径 |
 | `claude-squad` | tmux + git worktree + 多实例 | 进程/工作区隔离可借鉴，状态抓取不可取 |
 | `opencode` | 大型 TS monorepo 的会话/事件设计 | 只借数据契约，不复制框架 |
-| `ruvnet/claude-flow` | swarm、workflow、flywheel | 大部分“智能”是营销；flywheel 门禁值得借 |
+| `ruvnet/claude-flow` | agent、workflow | Markdown 适合描述由 agent 判断的步骤 |
 | `musistudio/claude-code-router` | 模型路由、能力探测、fallback | 有序策略链 + 显式能力，不做 transformer 注册表 |
 
 ## 2. agentapi：为什么不能用屏幕抓取
@@ -36,7 +36,7 @@
   `PostToolUse`、`PostToolUseFailure`、`Stop`；`Stop` 用 `decision=block` 让循环继续。
 - 中断后进程与原生 session 仍在，这是“软中断”能成立的原因。
 
-**Loom 的选择**：这些细节全部封在 `internal/provider/claude`，engine 只看到能力矩阵。
+**Loom 的选择**：这些细节全部封在 `internal/harness/claude`，engine 只看到能力矩阵。
 
 ## 4. Codex：能力更窄，路径清晰
 
@@ -62,22 +62,13 @@
 
 1. 应用拥有**进程、会话身份、事件日志、seq**；模型调用、工具、权限、压缩交给 CLI。
 2. 持久化只写 message 与 turn event，不写流式 delta。
-3. `write temp → rename` 用于 meta；JSONL 只 `O_APPEND`；一个 session 一个 turn（`ErrBusy`）。
-4. 不做每 agent 一个 worktree（v1）：共享 cwd + 工作流约束，避免复杂度；留给 RSI 评估。
+3. `write temp → rename` 用于 meta；JSONL 只 `O_APPEND`；一个 session 一个批次（`ErrBusy`）。
+4. 不做每 agent 一个 worktree（v1）：共享 cwd + 工作流约束，避免复杂度。
 
-## 6. claude-flow：营销与真实机制
+## 6. claude-flow 的工作流定义
 
-可复核的部分：
-
-- “15 agent swarm” 的 worker 是 `setTimeout` 占位；“consensus” 是随机数；“HNSW 加速”
-  背后是内存 `Map`。这些不能作为设计依据。
-- 真正值得借的是 **flywheel 的门禁合取**：held-out 提升、anchor 不退步、drift 可接受、
-  replay 可复现、canary 不更差，全部满足才允许晋级；提案者与晋级者分离；receipt 不可变。
-- 工作流定义按用途分裂：Markdown 给判断，JSON/JS 给确定性 fan-out，YAML 只是元数据。
-  这支持了 Loom “工作流是 Markdown 数据”的选择。
-
-**Loom 的选择**：不复制 swarm 运行时；只保留“提案/实施/人工合并”的骨架与证据要求。
-受单机定位限制，v1 不做离线 A/B 与统计显著性，用 build/test + 人工 review 作为门禁。
+claude-flow 用 Markdown 表达需要 agent 判断的步骤，用 JSON 或 JS 编排确定性任务。
+Loom 将工作流写成 Markdown，由 agent 读取执行。进程管理、委派次数限制等确定性约束由 Go 代码负责。
 
 ## 7. claude-code-router：注册表与降级
 
@@ -87,7 +78,7 @@
 - fallback 只对可重试错误（429/408/409/5xx）生效，4xx 直接失败。
 
 **Loom 的选择**：provider 注册表 + 显式能力 + 启动期可用性检查；
-`loom providers` 直接显示 `missing` 与原因，不在 turn 里才发现。
+执行机可用 `loom-runtime --list` 预览本地候选工具。
 
 ## 8. 最终设计取舍
 
@@ -96,10 +87,9 @@
 | 共享 transcript 为唯一事实源，原生线程只是视图 | 跨 CLI 切换必须能重建上下文 |
 | `Thread.LastSeq` + delta / handoff | 避免每次切换全量重放，又不丢消息 |
 | 能力矩阵 + 降级，而不是统一成最小公倍数 | Claude 的软中断/注入不应被 Codex 拖平 |
-| 一个 session 一个 turn，busy 时输入变 steer | 多 agent 递归下仍需确定性 |
-| A2A 只做单跳投递、有深度/轮数上限 | 避免 agent 回环与成本失控 |
+| 一个 session 一个批次，busy 时输入变 steer | 同一助手按顺序收件 |
+| A2A 显式投递，有深度和轮数上限 | 避免 agent 回环与成本失控 |
 | 工作流是 Markdown，目录约定写进工作流 | 方法演进而不用重新编译 |
-| RSI 提案/实施分离、分支隔离、不自动合并 | 自我修改必须有可回滚的证据链 |
 | 标准库、单二进制、本地文件 | 明确非目标，拒绝框架化 |
 
 ## 9. 仍未验证 / 后续
@@ -107,4 +97,3 @@
 - Claude `initialize` 响应结构、`--resume` 是否受 cwd 限制；
 - Codex app-server 的 `turn/steer` 语义与逐工具权限回调；
 - 不同 CLI 版本对 flags 的兼容性——适配器启动时应做一次廉价握手探测；
-- 多 agent 共享 cwd 的文件冲突：v1 用工作流约束，是否值得 per-agent worktree 留给 RSI。

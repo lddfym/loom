@@ -1,15 +1,11 @@
 // Package store persists sessions in plain local files.
 //
 // The transcript is append-only JSONL; metadata is a single atomically
-// replaced JSON file. There is no database, no locking between processes
-// (Loom is single-process), and no migration machinery: RSI is allowed to
-// reshape this format, and the schema number in meta.json names the shape.
+// replaced JSON file. One Loom process owns the session files.
 package store
 
 import (
 	"bufio"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"loom/internal/domain"
+	"loom/internal/collaboration"
+	"loom/internal/knowledge"
 )
 
 // SchemaVersion is bumped whenever meta.json changes shape incompatibly.
@@ -56,49 +53,36 @@ func New(root string) (*Store, error) {
 // Root is the Loom home.
 func (s *Store) Root() string { return s.root }
 
-// WorkspaceRoot is the parent of default sandbox dirs.
-func (s *Store) WorkspaceRoot() string { return s.workspaces }
-
 // SandboxPath is the default cwd for a session.
 func (s *Store) SandboxPath(id string) string { return filepath.Join(s.workspaces, id) }
 
-// NewSession describes a session to create.
-type NewSession struct {
-	Title        string
-	Cwd          string
-	DefaultAgent string
-	Workflow     string
-	Provider     string
-	Model        string
-}
-
 // CreateSession creates a session directory and meta.json.
-func (s *Store) CreateSession(in NewSession) (*domain.Session, error) {
+func (s *Store) CreateSession(in collaboration.SessionSpec) (*collaboration.Session, error) {
 	if in.DefaultAgent == "" {
 		in.DefaultAgent = "main"
 	}
 	if in.Workflow == "" {
 		in.Workflow = "default"
 	}
-	id := NewUUID()
+	id := collaboration.NewUUID()
 	if in.Cwd == "" {
 		in.Cwd = s.SandboxPath(id)
 	}
 	now := time.Now().UTC()
-	sess := &domain.Session{
+	sess := &collaboration.Session{
 		Schema:       SchemaVersion,
+		ParentID:     in.ParentID,
+		Task:         in.Task,
+		MaxAgents:    in.Limit,
 		ID:           id,
 		Title:        strings.TrimSpace(in.Title),
 		Cwd:          in.Cwd,
 		DefaultAgent: in.DefaultAgent,
 		Workflow:     in.Workflow,
-		Threads:      map[string]domain.Thread{},
-		Agents:       map[string]domain.AgentState{},
+		Threads:      map[string]collaboration.Thread{},
+		Agents:       in.Members,
 		CreatedAt:    now,
 		UpdatedAt:    now,
-	}
-	if in.Provider != "" || in.Model != "" {
-		sess.Agents[in.DefaultAgent] = domain.AgentState{Provider: in.Provider, Model: in.Model}
 	}
 	if err := os.MkdirAll(s.sessionDir(sess.ID), 0o755); err != nil {
 		return nil, err
@@ -106,7 +90,9 @@ func (s *Store) CreateSession(in NewSession) (*domain.Session, error) {
 	if err := os.MkdirAll(sess.Cwd, 0o755); err != nil {
 		return nil, err
 	}
-	if err := s.SaveSession(sess); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.saveLocked(sess); err != nil {
 		return nil, err
 	}
 	return sess, nil
@@ -117,11 +103,11 @@ func (s *Store) sessionDir(id string) string { return filepath.Join(s.sessions, 
 func (s *Store) metaPath(id string) string { return filepath.Join(s.sessionDir(id), "meta.json") }
 
 // GetSession loads and normalizes one session.
-func (s *Store) GetSession(id string) (*domain.Session, error) {
+func (s *Store) GetSession(id string) (*collaboration.Session, error) {
 	if !validID(id) {
 		return nil, fmt.Errorf("invalid session id %q", id)
 	}
-	var sess domain.Session
+	var sess collaboration.Session
 	if err := readJSON(s.metaPath(id), &sess); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrNotFound
@@ -132,12 +118,12 @@ func (s *Store) GetSession(id string) (*domain.Session, error) {
 	return &sess, nil
 }
 
-func normalize(s *domain.Session) {
+func normalize(s *collaboration.Session) {
 	if s.Threads == nil {
-		s.Threads = map[string]domain.Thread{}
+		s.Threads = map[string]collaboration.Thread{}
 	}
 	if s.Agents == nil {
-		s.Agents = map[string]domain.AgentState{}
+		s.Agents = map[string]collaboration.AgentState{}
 	}
 	if s.Schema == 0 {
 		s.Schema = SchemaVersion
@@ -147,29 +133,10 @@ func normalize(s *domain.Session) {
 	}
 }
 
-// SaveSession atomically writes meta.json, preserving a higher LastSeq that
-// an append may have committed concurrently.
-func (s *Store) SaveSession(sess *domain.Session) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.saveLocked(sess)
-}
-
-func (s *Store) saveLocked(sess *domain.Session) error {
-	normalize(sess)
+// Updates always merge into the latest session under the store lock.
+func (s *Store) saveLocked(sess *collaboration.Session) error {
 	sess.UpdatedAt = time.Now().UTC()
-	if old, err := s.getRaw(sess.ID); err == nil && old.LastSeq > sess.LastSeq {
-		sess.LastSeq = old.LastSeq
-	}
 	return writeJSONAtomic(s.metaPath(sess.ID), sess)
-}
-
-func (s *Store) getRaw(id string) (*domain.Session, error) {
-	var sess domain.Session
-	if err := readJSON(s.metaPath(id), &sess); err != nil {
-		return nil, err
-	}
-	return &sess, nil
 }
 
 // Exists reports whether the session directory holds a meta.json.
@@ -182,12 +149,12 @@ func (s *Store) Exists(id string) bool {
 }
 
 // ListSessions returns sessions newest-updated first.
-func (s *Store) ListSessions() ([]*domain.Session, error) {
+func (s *Store) ListSessions() ([]*collaboration.Session, error) {
 	entries, err := os.ReadDir(s.sessions)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*domain.Session, 0, len(entries))
+	out := make([]*collaboration.Session, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -222,7 +189,7 @@ func (s *Store) DeleteSession(id string) error {
 // AppendMessage assigns the next seq, appends one JSONL line, then advances
 // the session's LastSeq. The message is written before meta, so a crash can
 // leave LastSeq behind, never ahead.
-func (s *Store) AppendMessage(m domain.Message) (*domain.Message, error) {
+func (s *Store) AppendMessage(m collaboration.Message) (*collaboration.Message, error) {
 	if m.SessionID == "" {
 		return nil, errors.New("append message: empty session id")
 	}
@@ -233,8 +200,18 @@ func (s *Store) AppendMessage(m domain.Message) (*domain.Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	if m.ID == "" {
-		m.ID = NewUUID()
+	if m.ID != "" {
+		existing, err := s.listMessages(m.SessionID, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, msg := range existing {
+			if msg.ID == m.ID {
+				return &msg, nil
+			}
+		}
+	} else {
+		m.ID = collaboration.NewUUID()
 	}
 	if m.Ts.IsZero() {
 		m.Ts = time.Now().UTC()
@@ -251,7 +228,13 @@ func (s *Store) AppendMessage(m domain.Message) (*domain.Message, error) {
 }
 
 // ListMessages returns the transcript in order. limit > 0 keeps the last N.
-func (s *Store) ListMessages(sessionID string, limit int) ([]domain.Message, error) {
+func (s *Store) ListMessages(sessionID string, limit int) ([]collaboration.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listMessages(sessionID, limit)
+}
+
+func (s *Store) listMessages(sessionID string, limit int) ([]collaboration.Message, error) {
 	if !validID(sessionID) {
 		return nil, fmt.Errorf("invalid session id %q", sessionID)
 	}
@@ -263,7 +246,7 @@ func (s *Store) ListMessages(sessionID string, limit int) ([]domain.Message, err
 		return nil, err
 	}
 	defer f.Close()
-	var out []domain.Message
+	var out []collaboration.Message
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
 	for sc.Scan() {
@@ -271,7 +254,7 @@ func (s *Store) ListMessages(sessionID string, limit int) ([]domain.Message, err
 		if len(line) == 0 {
 			continue
 		}
-		var m domain.Message
+		var m collaboration.Message
 		if err := json.Unmarshal(line, &m); err != nil {
 			return nil, fmt.Errorf("messages.jsonl: %w", err)
 		}
@@ -287,7 +270,7 @@ func (s *Store) ListMessages(sessionID string, limit int) ([]domain.Message, err
 }
 
 // MessagesAfter returns messages with Seq > seq.
-func (s *Store) MessagesAfter(sessionID string, seq int64) ([]domain.Message, error) {
+func (s *Store) MessagesAfter(sessionID string, seq int64) ([]collaboration.Message, error) {
 	all, err := s.ListMessages(sessionID, 0)
 	if err != nil {
 		return nil, err
@@ -302,7 +285,7 @@ func (s *Store) MessagesAfter(sessionID string, seq int64) ([]domain.Message, er
 }
 
 // AppendEvent appends one audit event to events.jsonl.
-func (s *Store) AppendEvent(e domain.TurnEvent) (*domain.TurnEvent, error) {
+func (s *Store) AppendEvent(e collaboration.TurnEvent) (*collaboration.TurnEvent, error) {
 	if e.SessionID == "" {
 		return nil, errors.New("append event: empty session id")
 	}
@@ -310,7 +293,7 @@ func (s *Store) AppendEvent(e domain.TurnEvent) (*domain.TurnEvent, error) {
 		return nil, ErrNotFound
 	}
 	if e.ID == "" {
-		e.ID = NewUUID()
+		e.ID = collaboration.NewUUID()
 	}
 	if e.Ts.IsZero() {
 		e.Ts = time.Now().UTC()
@@ -324,7 +307,12 @@ func (s *Store) AppendEvent(e domain.TurnEvent) (*domain.TurnEvent, error) {
 }
 
 // ListEvents returns audit events in order (all, or the last limit).
-func (s *Store) ListEvents(sessionID string, limit int) ([]domain.TurnEvent, error) {
+func (s *Store) ListEvents(sessionID string, limit int) ([]collaboration.TurnEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.Exists(sessionID) {
+		return nil, ErrNotFound
+	}
 	f, err := os.Open(filepath.Join(s.sessionDir(sessionID), "events.jsonl"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -333,14 +321,14 @@ func (s *Store) ListEvents(sessionID string, limit int) ([]domain.TurnEvent, err
 		return nil, err
 	}
 	defer f.Close()
-	var out []domain.TurnEvent
+	var out []collaboration.TurnEvent
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for sc.Scan() {
 		if len(sc.Bytes()) == 0 {
 			continue
 		}
-		var e domain.TurnEvent
+		var e collaboration.TurnEvent
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
 			return nil, err
 		}
@@ -403,7 +391,7 @@ func readJSON(path string, v any) error {
 }
 
 func validID(id string) bool {
-	if id == "" || len(id) > 128 {
+	if id == "" || id == "." || id == ".." || len(id) > 128 {
 		return false
 	}
 	for _, r := range id {
@@ -415,23 +403,42 @@ func validID(id string) bool {
 	return true
 }
 
-// NewUUID returns a random RFC-4122 v4 UUID without external dependencies.
-func NewUUID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
+// SaveThread merges one worker's cursor without overwriting concurrent peers.
+func (s *Store) SaveThread(id string, th collaboration.Thread, title string) error {
+	return s.UpdateSession(id, func(sess *collaboration.Session) error {
+		if sess.Title == "" {
+			sess.Title = title
+		}
+		th.UpdatedAt = time.Now().UTC()
+		sess.Threads[collaboration.ThreadKey(th.Agent, th.Provider)] = th
+		return nil
+	})
+}
+
+// UpdateSession merges a change into the latest state, including while
+// other agents are appending messages or advancing their threads.
+func (s *Store) UpdateSession(id string, change func(*collaboration.Session) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, err := s.GetSession(id)
+	if err != nil {
+		return err
 	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	var dst [36]byte
-	hex.Encode(dst[0:8], b[0:4])
-	dst[8] = '-'
-	hex.Encode(dst[9:13], b[4:6])
-	dst[13] = '-'
-	hex.Encode(dst[14:18], b[6:8])
-	dst[18] = '-'
-	hex.Encode(dst[19:23], b[8:10])
-	dst[23] = '-'
-	hex.Encode(dst[24:36], b[10:16])
-	return string(dst[:])
+	if err = change(sess); err != nil {
+		return err
+	}
+	return s.saveLocked(sess)
+}
+
+func (s *Store) Catalog() (collaboration.Catalog, error) {
+	c := collaboration.Catalog{Agents: map[string]collaboration.Agent{}, Resources: knowledge.NewResources()}
+	err := readJSON(filepath.Join(s.root, "catalog.json"), &c)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return c, err
+}
+
+func (s *Store) SaveCatalog(c collaboration.Catalog) error {
+	return writeJSONAtomic(filepath.Join(s.root, "catalog.json"), c)
 }

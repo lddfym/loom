@@ -1,167 +1,139 @@
 # 架构现状（Current Architecture）
 
-> 本文描述**代码当前的真实结构**，是 RSI 架构审查的输入之一。结构改变时同步更新本文；
-> 目标设计（为什么这样分层）见 [`DESIGN.md`](DESIGN.md)。
->
-> 维护规则：只写能由代码/命令验证的事实；每个包必须能追溯到 `REQUIREMENTS.md`
-> 的 FR/NFR；无法追溯的包应删除或说明理由。
+> 本文说明当前代码结构。调整模块边界时同步更新，迭代遵循[框架迭代原则](../requirements/PRINCIPLES.md)。
+> 产品与技术需求见[需求文档](../requirements/README.md)，设计取舍见[设计说明](DESIGN.md)。
+
+`AgentSpec` 提供初始成员，`Session.Agents` 保存会话实例。全局资源由 `Catalog` 管理。全局助手由会话成员按名称引用，交付信息保存在可选的 `Session.Task` 中。知识管理系统与实时协作系统的目标划分见[系统边界](DESIGN.md#系统边界)，对象关系见[概念与关系](CONCEPTS.md)。
 
 ## 1. 依赖方向
 
+下图表示 Go 包的主要依赖。两端通过 `runtime` 的任务协议通信。
+
 ```mermaid
 flowchart LR
-  MAIN["main"] --> CLI["cli"]
-  CLI --> ENG["engine"]
-  CLI --> RSI["rsi"]
-  CLI --> CFG["config"]
-  CLI --> REG["provider"]
-  CLI --> CL["provider/claude"]
-  CLI --> CX["provider/codex"]
-  CLI --> ST["store"]
-  CLI --> WF["workflow"]
-  RSI --> ENG
-  ENG --> CFG
-  ENG --> ST
-  ENG --> WF
-  ENG --> REG
-  CL --> REG
-  CL --> PU["procutil"]
-  CX --> REG
-  CX --> PU
-  ST --> DOM["domain"]
-  WF --> DOM
-  CFG --> DOM
-  REG --> DOM
-  ENG --> DOM
+  S[loom-server] --> A[server]
+  A --> W[web]
+  A --> D[store]
+  A --> C[collaboration]
+  A --> K[knowledge]
+  W --> C
+  D --> C
+  D --> K
+  C --> K
+  C --> CFG[config]
+  C --> P[runtime]
+  A --> G[runtime/registry]
+  G --> P
+  R[loom-runtime] --> E[runtime/worker]
+  E --> P
+  E --> CFG
+  E --> L[harness/claude 和 harness/codex]
+  E --> H[harness]
+  L --> H
+  L --> U[procutil]
+  H --> P
 ```
 
-硬性规则（`docs/rsi/CONSTITUTION.md` §3）：
-
-1. `domain` 不导入本项目任何其他包。
-2. `provider` 及其适配器不导入 `engine`、`store`、`config`、`cli`。
-3. `engine` 不导入具体适配器（`provider/claude`、`provider/codex`），只依赖
-   `provider.Provider` 接口；具体适配器只在 `cli/cli.go` 的注册点出现。
-4. `rsi` 通过 `engine` 驱动会话，不直接操作 provider 进程。
-5. 只有 `cli` 直接面对 `os.Stdin/Stdout` 与信号；其余包以参数接收 `io.Writer`/回调。
+- `knowledge` 只依赖标准库。它维护可复用的定义与引用，不读取会话状态，不发起模型请求。
+- `collaboration` 定义 `WorkflowSource` 和 `Repository` 两个接口。工作流来源和存储实现由 Server 注入。协作调度、取消和恢复均可在没有 HTTP 服务的情况下运行。
+- `store` 实现协作模块要求的持久化操作。它使用协作模块定义的消息和会话结构，协作模块无需了解 JSONL 或本地文件格式。
+- `runtime/worker` 选择并启动具体 Harness。Server 和执行机共用协议，Server 没有具体 CLI 适配器依赖。即使同机部署，执行机也必须显式选择开放范围。
 
 ## 2. 包地图
 
-| 包 | 行数（约） | 职责 | 关键入口 |
-| --- | --- | --- | --- |
-| `internal/domain` | 144 | 纯数据类型：Session/Thread/Message/TurnEvent/AgentSpec/ProviderSpec | `types.go` |
-| `internal/config` | 476 | 路径、默认值、三个 JSON 配置、env 覆盖、agent→provider/model 解析 | `Load`, `Binding`, `EnsureDefaults` |
-| `internal/store` | 437 | 会话目录、`meta.json` 原子写、`messages.jsonl`/`events.jsonl` 追加、seq 分配 | `CreateSession`, `AppendMessage`, `MessagesAfter` |
-| `internal/procutil` | 191 | 子进程组、整组信号、平台差异 | `Start`, `TerminateGroup` |
-| `internal/provider` | 188 | `Provider`/`Conversation` 接口、能力矩阵、注册表、错误类型 | `provider.go` |
-| `internal/provider/claude` | 799 | stream-json 双向协议、hook 注入、set_model、软中断、resume | `New`, `Conversation.Turn` |
-| `internal/provider/codex` | 437 | `codex exec --json` 每轮进程 + `resume` | `New`, `Conversation.Turn` |
-| `internal/engine` | 1336 | 会话生命周期、turn 串行化、上下文交接、切换、A2A、steer | `Ask`, `runTurn`, `ensureConversation` |
-| `internal/workflow` | 333 | frontmatter 解析、三级优先级、系统提示拼装、`init` 脚手架 | `Registry.Get`, `BuildSystemPrompt`, `Scaffold` |
-| `internal/rsi` | 581 | review/evolve/distill 的提示、git 护栏、提案与演进记录 | `Runner.Review/Evolve/Distill` |
-| `internal/cli` | 2116 | 子命令、REPL、渲染、信号、`--json` 输出 | `Main`, `cmdChat`, `cmdAsk` |
-| `workflows/` | 225 | 内置工作流 Markdown（`go:embed`），同时是文档 | `embed.FS` |
-| `main.go` | 8 | 调用 `cli.Main` | — |
+| 包 | 负责的决策 | 主要入口 |
+| --- | --- | --- |
+| `internal/server` | 解析启动参数、组装组件、监听端口、恢复调度和关闭资源 | `Run` |
+| `internal/knowledge` | 知识索引、技能、MCP 公开引用、模型目录与工作流定义 | `Index.Search`、`Resources.Check`、`Workflows.Get` |
+| `internal/collaboration` | 助手、会话、交付、唤醒、委派和上下文 | `Scheduler`、`Engine.Ask` |
+| `internal/runtime` | 能力清单、任务和增量更新的通信格式 | `Machine`、`Task`、`Update` |
+| `internal/runtime/registry` | 认证、上线状态、任务领取、超时和取消 | `Endpoint.Execute`、`Endpoint.ServeHTTP` |
+| `internal/runtime/worker` | 限定开放范围和工作目录、执行任务 | `LoadHarnesses`、`Client.Run` |
+| `internal/harness` | 执行接口、工具配置和本机 MCP 授权检查 | `Runner`、`ResolveMCP` |
+| `internal/harness/claude`、`internal/harness/codex` | CLI 启动参数、协议解析、原生会话恢复 | `New`、`Turn` |
+| `internal/web` | 登录、HTTP 请求、响应和内嵌页面 | `NewHandler`、`static/` |
+| `internal/store` | 文件持久化、序号分配和并发更新 | `CreateSession`、`AppendMessage`、`SaveThread` |
+| `internal/config` | 服务端默认值和共用的数据目录定位 | `LoadServer`、`PathsFor` |
+| `internal/procutil` | 子进程组和信号处理 | `SetProcessGroup`、`Terminate` |
 
-`internal/engine` 的内部划分：
+### 知识管理
 
 | 文件 | 关注点 |
 | --- | --- |
-| `engine.go` | 进程表与 mutex、指纹、Cancel/Close、状态查询、provider 信息 |
-| `session.go` | 创建/删除/改名/切换 model、provider、workflow、default agent、事件写入 |
-| `turn.go` | 一轮的完整生命周期、handoff 计算、线程保存、系统提示 |
-| `a2a.go` | `@@agent:` / `[[delegate:agent]]` 解析与深度限制参数 |
-| `prompt.go` | workflow + workspace 的提示拼装 |
+| `index.go` | 索引、关联、可见性和检索排序 |
+| `resource.go` | 资源集合及跨资源引用校验 |
+| `skill.go` | 技能命名、内容校验和按选择顺序加载 |
+| `mcp.go` | 服务名与公开工具引用，启动命令和凭据留在执行机 |
+| `rules.go` | 按主题核对条件与当前值，生成可追溯的依据 |
+| `workflow.go`、`registry.go`、`builtin/` | Markdown 解析、工作流优先级与内置模板 |
 
-## 3. 不变量（改代码前先读）
+### 实时协作
 
-1. **transcript 是唯一事实源。** `messages.jsonl` 追加写；`Thread.NativeID` 只是缓存。
-   任何“只存在于 CLI 进程内”的状态都必须在崩溃后可由 transcript 重建。
-2. **一个 session 同时最多一个 turn。** `Engine.active[sessionID]` 是互斥标记，
-   并发 `Ask` 直接返回 `ErrBusy`；REPL 在 busy 时只接收 steer，不并发发起新 turn。
-3. **seq 单调且连续。** 只有 `store.AppendMessage` 分配 seq，写入前对 session 加锁。
-4. **原生线程按 `(agent, provider)` 隔离。** `ThreadKey(agent, provider)` 是唯一键；
-   模型不是键的一部分，模型切换不应产生新线程。
-5. **能力缺失必须降级，不得假装支持。** 适配器在 `Capabilities` 中声明；engine 按声明
-   选择 `SetModel` / 重开 / 排队 follow-up / 杀进程组。
-6. **失败不推进 `LastSeq`。** 交接失败时下一轮重发 delta（at-least-once，宁可重复不可丢）。
-7. **RSI 不自动合并。** `rsi` 只创建分支、写提案、追加记录；commit/merge 永远由人做。
+| 文件 | 关注点 |
+| --- | --- |
+| `agent.go`、`capabilities.go` | 全局助手、会话成员、授权链和本轮可见资源 |
+| `session.go`、`tasks.go` | 会话生命周期、任务状态与子任务交付 |
+| `review.go` | 已交付任务的经验、技能和全局工作流发布 |
+| `selection.go` | 按需授权、校验可用能力与共享预算 |
+| `scheduler.go` | 异步请求、进度快照、取消、负责人唤醒与重启恢复 |
+| `dispatch.go` | 同一批次的收件人队列、并发和委派预算 |
+| `message.go`、`event.go` | 消息、点名语法与审计事件 |
+| `context.go`、`prompt.go` | 原生线程游标、消息交接和工作流提示拼装 |
+| `engine.go`、`turn.go` | 组件接口、运行状态、单轮执行与结果写回 |
+| `repository.go`、`workspace.go` | 持久化接口、会话创建参数与工作区初始化 |
 
-## 4. Turn 生命周期
+## 3. 状态归属
 
-入口：`Engine.Ask` (`internal/engine/turn.go:76`)。
+- 知识库保存可复用的定义。会话成员引用全局助手，只保存本地选择。页面和执行计划都从 `resolveDefaults` 取得助手的执行机和模型。
+- 一次会话最多运行一个批次。批次内按收件人排队，不同收件人可并行。调度器处理等待、唤醒和交付。只有实际执行的轮次需要机器和 Harness 名额。
+- Server 持久化共享消息和各助手的线程进度。Runtime 负责本机启动配置、工具授权和子进程。两端共享 `runtime` 协议，Server 无需加载 Harness 包。
+
+## 4. 一轮执行
 
 ```mermaid
 sequenceDiagram
-  participant CLI as CLI/REPL
+  participant S as Scheduler
   participant E as Engine
-  participant S as Store
-  participant P as Provider Conversation
-  CLI->>E: Ask(session, agent, prompt, opts)
-  E->>E: 解析 binding、workflow、permission、system prompt
-  E->>S: AppendMessage(kind=prompt 或 delegate)
-  E->>E: ensureConversation()
-  alt 指纹相同且模型相同
-    E->>P: 复用 live conversation
-  else 仅模型不同且支持 LiveModelSwitch
-    E->>P: SetModel()
-  else 指纹变化
-    E->>P: Close 旧进程
-    E->>P: Open(resume=NativeID, 新 system prompt)
-  end
-  E->>E: buildHandoff(): delta 或 handoff
-  E->>P: Turn(prompt=handoff+prompt, OnText, OnTool, Supplement)
-  P-->>CLI: 流式文本 / 工具事件
-  E->>S: AppendMessage(reply/interrupted) + AppendEvent(turn.end)
-  E->>S: Thread.LastSeq = session.LastSeq（仅成功）
-  E->>E: parseDelegations() → 递归 runTurn(depth+1)
+  participant D as Store
+  participant R as Registry
+  participant W as Worker
+  participant H as Harness
+  S->>E: Ask，分派给收件人
+  E->>D: 读取会话和资源
+  E->>E: plan 校验授权、解析机器、拼装本轮输入
+  E->>D: 追加输入，记录 turn.start
+  E->>R: Execute(task, stream)
+  R->>R: 核对开放清单并取得执行名额
+  W->>R: 主动领取
+  R-->>W: 返回任务
+  W->>H: 校验本机配置，Open / Turn
+  H-->>W: 文本、工具事件和结果
+  W-->>R: 增量事件
+  W->>H: Close
+  W-->>R: 最终结果
+  R-->>E: 返回结果，释放名额
+  E->>D: 保存回复和线程，记录 turn.end
 ```
 
-要点：
+`Session.LastSeq` 是消息记录的末尾。`Thread.LastSeq` 只表示该线程已处理的连续进度。并行执行时，另一名助手可能先写入回复。当前线程不能越过尚未看到的消息。各轮通过 `UpdateSession` 在最新版本上合并修改。
 
-- **指纹** = `sha256(provider, systemPrompt, cwd, permissionMode)[:16]`（`engine.go:86`）。
-  刻意**不含 model**：模型通过 `SetModel` 或单独比较处理，避免换模型时重启进程。
-- **handoff vs delta**（`turn.go:504`）：
-  - `Thread.NativeID == ""` → 取最近约 8k 字符 transcript，标记 `handoff`，`Handoffs++`；
-  - 否则取 `MessagesAfter(LastSeq)` 作为 delta，只补该原生线程没见过的消息。
-- **中断**：ctx cancel → `Conversation.Interrupt()`；适配器 5s 内未结束则杀进程组；
-  已产出文本以 `kind=interrupted` 落盘，`LastSeq` 不推进到本轮（下一轮会补上）。
-- **steer**：`Supplement` channel 由 CLI 在 busy 时写入。支持 `Capabilities.Steer` 的
-  适配器在 turn 中注入（Claude 用 hook）；否则 engine 在本轮结束后消费队列，
-  自动发起最多 `max_followups` 次 follow-up turn（事件 `turn.followup`）。
-- **A2A**：reply 落盘后解析 `@@name: msg` / `[[delegate:name]] msg`；目标必须存在且不等于
-  自己；先写 `kind=delegate` 的 user 消息，再以 `depth+1` 递归；超过 `max_depth` 或
-  单次用户 turn 的 `max_turns` 时写 `a2a.limit` 事件并停止。
+## 5. 续接与切换
 
-## 5. 上下文切换
+| 场景 | 下一轮使用的上下文 |
+| --- | --- |
+| 同一会话、助手、机器 | 使用已保存的原生 ID，并补充线程尚未看到的其他成员消息 |
+| 切换模型或工作流 | 重新构造本轮参数和指令，允许续接原线程 |
+| 切换机器 | 查找该机器上的独立线程。没有原生 ID 时从共享记录构造交接内容 |
+| 变更 Harness、执行目录、业务或适用条件 | 放弃不匹配的原生上下文，从共享记录接续 |
+| 上轮临时选用能力，或已引用资料不再可见 | 放弃原生上下文，重新检查授权和资料可见范围 |
 
-### 5.1 模型
-
-`SwitchModel`（`session.go:136`）：更新 `session.Agents[agent].Model`；若存在 live
-conversation 且 provider 声明 `LiveModelSwitch`，调用 `SetModel` 并更新
-`liveConv.model`；失败则回滚 session 状态。下一轮 `ensureConversation` 只比较模型，
-指纹不变，因此不会重启。
-
-### 5.2 Provider
-
-`SwitchProvider`（`session.go:187`）：只改 `session.Agents[agent]`，**不关闭旧进程**，
-旧线程保留在 `Threads[agent|oldProvider]` 供切回。下一次 `Ask` 时：
-
-- 目标 provider 的 thread 已有 `NativeID` → 原生 resume + delta；
-- 没有 → `Open` 新进程 + 全量 handoff。
-
-两个方向都成立：A→B 是 handoff，B→A 时 A 的原生线程还在，只补 B 期间新增的消息。
-
-### 5.3 系统提示 / 工作流
-
-`fingerprint` 包含 system prompt（由 agent persona + workflow + workspace protocol 组成），
-所以切换 workflow 会关闭并以 `NativeID` 重开（Claude），Codex 则在下一轮使用新前缀。
-`SetWorkflow` 先验证工作流存在再落盘，失败不改会话。
+`Engine.plan` 根据同一份机器清单确定 Harness 与目录。排队时若该 Harness 已撤下，调度端拒绝任务。执行机按本地开放列表和工作根目录再次校验。共享记录中的可见消息会参与交接，私有资料按当前可见范围重新选择。
 
 ## 6. 持久化
 
 ```
 <loom home>/
-  config.json  providers.json  agents.json
+  config.json  providers.json  agents.json  catalog.json
   sessions/<id>/
     meta.json        Session：threads、agents 绑定、last_seq
     messages.jsonl   Message，一行一条，O_APPEND + fsync
@@ -171,40 +143,51 @@ conversation 且 provider 声明 `LiveModelSwitch`，调用 `SetModel` 并更新
 ```
 
 - `meta.json` 写临时文件 + rename；`messages.jsonl`/`events.jsonl` 只追加，不改写。
-- 删除会话：先关闭该会话所有 live 进程 → 删 `sessions/<id>` → 若 cwd 在
-  `workspaces/<id>` 下则一并删除（`DeleteSession`, `session.go:119`）。
-- 会话 id 由 `store.NewUUID()` 生成；`resolveSessionArg` 支持 `last` 与唯一前缀。
+- 运行中的会话须先停止。删除空闲会话时，仅在目录恰好等于该会话的默认工作区时一并清理工作区。
+- 会话 id 由 `collaboration.NewUUID()` 生成。
 
 ## 7. 错误与恢复
 
 | 场景 | 行为 |
 | --- | --- |
-| CLI 不存在/不可执行 | `provider "<p>" unavailable: exec: ...`，`loom providers` 可见 |
-| CLI 进程崩溃 | `Turn` 返回含 stderr 尾部的错误；`NativeID` 保留，下一轮重启 + resume |
-| 协议行超长 | reader buffer 32MB；扫描失败杀进程组并报错 |
-| 用户 Ctrl-C | 软中断 → 5s → SIGTERM 组 → 2s → SIGKILL 组 |
-| 交接/落盘失败 | 不推进 `LastSeq`；错误上报，下一轮重发 |
-| 应用重启 | 仅凭 `meta.json` 的 `Threads` 恢复；首个 turn 前不启动任何进程 |
+| CLI 不存在/不可执行 | 执行机显式选择失败，`loom-runtime --list` 只显示可用工具 |
+| CLI 进程崩溃或任务失败 | 返回错误，保留已收到的文本。有可用原生 ID 时继续恢复，否则按共享记录交接 |
+| 用户点击停止 | 取消整个批次，执行机中断对应任务，按适配器策略清理进程组 |
+| 交接或落盘失败 | 返回错误，未成功保存的进度不会作为已处理进度 |
+| 应用重启 | 调度器先补交结果再恢复等待，执行时按线程记录恢复上下文 |
 
 ## 8. 测试地图
 
 | 层 | 文件 | 覆盖 |
 | --- | --- | --- |
 | store | `store/store_test.go` | 生命周期、seq 单调、事件校验 |
-| workflow | `workflow/workflow_test.go` | frontmatter、优先级、脚手架幂等、提示拼装 |
-| engine | `engine/engine_test.go` | 持久化/复用线程、热切换模型、双向 provider 切换、A2A、深度限制、steer 降级、删除 |
-| a2a | `engine/a2a_test.go` | 语法、去重、fence 忽略、非法地址 |
-| claude 协议 | `provider/claude/claude_test.go` | init/set_model/assistant/result、Stop hook steer |
-| claude 真实 CLI | `provider/claude/smoke_test.go` | opt-in：`LOOM_REAL_CLI` |
-| codex | `provider/codex/codex_test.go` | argv 顺序、dash prompt、能力声明 |
+| 协作 | `collaboration/scheduler_test.go`、`collaboration/context_test.go` | 负责人唤醒、重启补交、脚手架幂等与提示拼装 |
+| knowledge | `knowledge/index_test.go`、`knowledge/resource_test.go`、`knowledge/workflow_test.go` | 关键词、优先顺序、受限条目与关联可见性 |
+| runtime | `runtime/worker/options_test.go`、`runtime/worker/client_test.go`、`runtime/registry/listener_test.go`、`collaboration/runtime_test.go` | 开放范围、认证、原生线程隔离、任务执行与取消 |
+| web | `web/access_test.go`、`web/server_test.go` | 本机与远程访问边界、登录凭证过期与撤销、并行请求、停止 |
+| collaboration | `collaboration/engine_test.go`、`collaboration/tasks_test.go` | 持久化/复用线程、模型继承与切换、跨机器交接、工作流切换与权限、A2A、深度限制、删除 |
+| a2a | `collaboration/message_test.go` | 语法、去重、fence 忽略、非法地址 |
+| claude 协议 | `harness/claude/claude_test.go` | init/set_model/assistant/result、Stop hook steer |
+| claude 真实 CLI | `harness/claude/smoke_test.go` | opt-in：`LOOM_REAL_CLI` |
+| codex | `harness/codex/codex_test.go` | argv 顺序、dash prompt、能力声明 |
 
 ## 9. 改哪里
 
 | 想做的事 | 落点 |
 | --- | --- |
-| 接入新 CLI | 新增 `internal/provider/<name>`，实现两个接口，在 `cli/cli.go` 注册 |
-| 改 turn 语义 | `internal/engine/turn.go`，同步更新 `engine_test.go` |
-| 改上下文交接 | `buildHandoff` / `ensureConversation`，先加失败测试 |
-| 新增内置工作流 | `workflows/*.md`，无需改代码 |
-| 新增子命令 | `internal/cli/<name>.go` + `cli.go` switch + `usage()` |
-| 改 RSI 流程 | `internal/rsi/rsi.go` 的提示 + `docs/rsi/CONSTITUTION.md` |
+| 接入新 CLI | 新增 `internal/harness/<name>`，实现两个接口，在 `runtime/worker/run.go` 的 `localAdapter` 中构建 |
+| 改 turn 语义 | `internal/collaboration/turn.go`，同步更新 `engine_test.go` |
+| 改上下文交接 | `Session.thread`、`buildHandoff`、`Engine.plan`，先加失败测试 |
+| 新增内置工作流 | `internal/knowledge/builtin/*.md`，同步更新 `TestBuiltinWorkflows` |
+| 修改唤醒条件 | `collaboration/scheduler.go`，用 `scheduler_test.go` 验证正常交付和恢复 |
+
+
+## 10. 跨模块验收
+
+| 场景 | 对应测试 |
+| --- | --- |
+| 可见范围、缺失条件、规则冲突、来源失效 | `knowledge/rules_test.go` |
+| 交付、更新、业务隔离、技能与工作流共用规则、历史依据 | `collaboration/review_test.go` |
+| 临时授权、超预算、越权拒绝与下一轮恢复 | `collaboration/review_test.go` |
+| 工作目录继承、两级名额、取消与让出 | `runtime/registry/server_test.go` |
+| 等待、重启补交与负责人离线恢复 | `collaboration/scheduler_test.go` |

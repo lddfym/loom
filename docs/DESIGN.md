@@ -1,251 +1,59 @@
 # Loom — 设计说明
 
-> 配套文档：`REQUIREMENTS.md`（要什么）、`docs/ARCHITECTURE.md`（当前代码结构，RSI 的输入）、`docs/PROVIDERS.md`（接入新 CLI）、`docs/WORKFLOWS.md`、`docs/RSI.md`。
-> 设计原则：**单进程、单用户、本地文件、标准库优先**；任何 CLI 能力缺失都必须可降级。
+> [产品与技术需求](../requirements/README.md) · [迭代原则](../requirements/PRINCIPLES.md) · [架构](ARCHITECTURE.md) · [接入 CLI](PROVIDERS.md) · [工作流](WORKFLOWS.md)
+> 设计原则：**单用户、本地文件、标准库优先**；交互能力不足时可降级，无法落实工具授权时拒绝运行。
+
+第 1 至 12 节记录现有实现。目标设计见[概念与关系](CONCEPTS.md)及第 13 节的[系统边界](#系统边界)，开放问题见[未来设想](../requirements/IDEAS.md)。
 
 ## 1. 总体架构
 
 ```mermaid
-flowchart TB
-  subgraph UI["终端界面"]
-    REPL["chat REPL<br/>流式输出 / 打断 / 插入 / 斜杠命令"]
-    CMD["ask / sessions / history / rm / rsi ..."]
-  end
-
-  subgraph CORE["内核"]
-    ENG["engine<br/>turn 生命周期 / 多 agent / A2A / 上下文交接"]
-    WF["workflow<br/>Markdown 加载 / 系统提示拼装"]
-    RSI["rsi<br/>review / evolve / distill"]
-  end
-
-  subgraph INFRA["基础设施"]
-    ST["store<br/>JSON / JSONL 追加写"]
-    REG["provider registry<br/>按能力路由"]
-    PROC["procutil<br/>进程组 / 行协议"]
-  end
-
-  subgraph ADAPTERS["Provider 适配器"]
-    CL["claude<br/>常驻 stream-json"]
-    CX["codex<br/>每轮 exec --json + resume"]
-    FK["fake<br/>测试"]
-  end
-
-  REPL --> ENG
-  CMD --> ENG
-  RSI --> ENG
-  ENG --> WF
-  ENG --> ST
-  ENG --> REG
-  REG --> CL
-  REG --> CX
-  REG --> FK
-  CL --> PROC
-  CX --> PROC
+flowchart LR
+  SERVER[loom-server] --> UI[Web]
+  UI --> ENG[collaboration]
+  ENG --> STORE[store]
+  ENG --> WF[knowledge]
+  ENG --> EP[runtime/registry]
+  R[loom-runtime] --> W[runtime/worker]
+  W -->|主动领取任务并回传结果| EP
+  W --> H[已开放的 Harness]
+  H --> B[执行机可达的 MCP 服务]
 ```
 
-**依赖方向**：`cli → engine → (store, workflow, provider) → procutil`；`domain` 被所有层引用但不依赖任何层；`provider/claude`、`provider/codex` 只依赖 `provider`（接口）与 `procutil`，不依赖 `engine/store`。
+Server 管理资源、会话和任务调度。每台执行机通常运行一个 Runtime。同机与跨机使用相同的接入流程。
 
 ## 2. 模块划分
 
-| 模块 | 职责 | 不做什么 |
-| --- | --- | --- |
-| `internal/domain` | 纯数据类型：Session、Message、Thread、TurnEvent、Agent、ProviderInfo | 不做 IO、不读配置 |
-| `internal/config` | 路径解析、默认配置、`config.json`/`providers.json`/`agents.json`、env 覆盖 | 不创建 session |
-| `internal/store` | 会话/消息/事件/线程的本地持久化；seq 分配；删除 | 不调用 CLI |
-| `internal/procutil` | 子进程组、整组信号、stdin 帧写入、stderr 缓冲 | 不懂协议 |
-| `internal/provider` | `Provider`/`Conversation` 接口、能力矩阵、注册表、错误类型 | 不持久化会话 |
-| `internal/provider/claude` | Claude Code stream-json 适配：常驻进程、软中断、set_model、hook 注入 | 不做 agent 路由 |
-| `internal/provider/codex` | `codex exec --json` 适配：每轮进程、resume、模型参数 | 同上 |
-| `internal/engine` | 会话生命周期、turn 串行化、模型/Provider 切换、上下文交接、A2A、steer 降级 | 不解析 CLI 私有协议 |
-| `internal/workflow` | Markdown frontmatter 解析、内置/全局/项目优先级、系统提示拼装、脚手架 | 不执行工作流 |
-| `internal/rsi` | 架构 RSI 与工作流 RSI 的提示构造、git 护栏、提案/演进记录 | 不自动合并 |
-| `internal/cli` | 子命令解析、REPL、流式渲染、信号处理 | 不写业务状态 |
-| `workflows/` | 内置工作流 Markdown（`go:embed`），同时是人类可读文档 | — |
+知识管理负责定义、校验和检索资源。实时协作负责决定谁在何时处理哪条消息、能引用哪些资料，以及如何交付结果。两者通过可见资源和引用关联，知识索引可以独立更新。包依赖与入口见[架构](ARCHITECTURE.md)。
 
-## 3. 核心接口
+## 3. 执行边界
 
-### 3.1 Provider
+Server 向 `runtime.Executor` 提交一次执行所需的指令、模型、目录、工具名和恢复标识。执行机返回文本、工具事件、用量和本轮结果。本机的命令、环境、凭据与进程句柄由 Runtime 管理。等待中的任务只需要保留调度状态和会话进度。
 
-```go
-type Capabilities struct {
-    Streaming       bool // token/块级流式文本
-    SoftInterrupt   bool // 中断 turn 但保留进程与原生上下文
-    Steer           bool // turn 运行中注入新消息
-    LiveModelSwitch bool // 不重启进程切换模型
-    NativeResume    bool // 可用原生 session id 续接
-}
+会话保存助手引用和显式覆盖。模型按会话选择、匹配执行机的全局助手设置、服务默认值依次解析。仍未指定时交给执行机。工作目录按助手、机器、Harness、执行机工作根目录依次解析。切换机器会清空原机器专属的 Harness 和目录选择。
 
-type Provider interface {
-    Name() string
-    Capabilities() Capabilities
-    Models() []string
-    Open(ctx context.Context, opts OpenOptions) (Conversation, error)
-}
+## 4. 协作与恢复
 
-type OpenOptions struct {
-    Model, ResumeID, Cwd, SystemPrompt, PermissionMode string
-    Env []string
-}
+用户和助手都能通过行首 `@名字 消息` 分派任务。同一次请求中的不同收件人可并行，同一收件人按顺序处理。创建成员须检查授权链和人数上限，继续委派还受深度与轮次限制。
 
-type Conversation interface {
-    Turn(ctx context.Context, req TurnRequest) (*TurnResult, error)
-    Interrupt() error          // 软中断；不支持时由 engine 走 ctx cancel
-    SetModel(ctx context.Context, model string) error
-    NativeID() string
-    Model() string
-    Close() error
-}
-```
-
-`TurnRequest` 携带 `Prompt`、`OnText`、`OnTool`、`OnEvent`、`Supplement <-chan string`、`OnSupplementDelivered`。`Turn` 必须阻塞到本轮结束或 ctx 取消。
-
-**能力降级矩阵**：
-
-| 需求 | Claude | Codex（v1 适配） | 降级策略 |
-| --- | --- | --- | --- |
-| 流式文本 | 是（`--include-partial-messages` 可选） | 事件级（item 完成） | 无则整段输出 |
-| 软中断 | 是（`control_request/interrupt`） | 否 | 杀进程组，原生 thread 可 resume |
-| 中途插入 | 是（hook additionalContext / Stop block） | 否 | engine 排队，本轮结束后自动补一轮 |
-| 运行中换模型 | 是（`set_model`） | 否 | 关闭 + `resume` + 新 model 重开 |
-| 原生 resume | 是（`--resume`） | 是（`exec resume <id>`） | 无则 transcript 重放 |
-| CLI 间切换 | 原生线程 + transcript delta | 同左 | 无原生线程时全量 handoff |
-
-### 3.2 会话与线程
-
-**关键不变量：会话 transcript 是唯一事实源，CLI 原生线程只是它的视图。**
-
-```go
-type Session struct {
-    ID, Title, Cwd, DefaultAgent, Workflow string
-    LastSeq   int64
-    Threads   map[string]Thread // key = agent + "|" + provider
-    Agents    map[string]AgentState // agent -> 当前 provider/model
-    CreatedAt, UpdatedAt time.Time
-}
-
-type Thread struct {
-    Agent, Provider, NativeID, Model string
-    LastSeq   int64 // 该原生线程已经见过的最大 transcript seq
-    UpdatedAt time.Time
-}
-
-type Message struct {
-    Seq int64
-    Role, Agent, Provider, Model string
-    Kind string // prompt | reply | steer | delegate | handoff | event
-    Text string
-    From string // A2A 发起者
-    Depth int   // A2A 深度
-}
-```
-
-每个 `(session, agent, provider)` 对应一个 `Thread`。`Thread.LastSeq` 是上下文交接的核心：
-
-1. turn 开始前，取 `messages(seq > thread.LastSeq)` 作为 **delta**。
-2. 若 `NativeID == ""`（该 provider 从未服务过此 agent），取最近 N 字的完整 transcript 作为 **handoff**。
-3. 把 delta/handoff 作为前缀消息随本轮 prompt 发送。
-4. turn 成功后，`LastSeq = session.LastSeq`（包含本轮 user + assistant）。
-
-因此：Claude → Codex → Claude 的切换中，每个引擎只补发自己没见过的消息，不重复灌入已有上下文。
-
-### 3.3 模型 / Provider 切换
-
-`/model m`：
-1. 更新 `session.Agents[agent].Model = m`。
-2. 若 live conversation 的 model 不同：
-   - 能力支持 → `SetModel`；
-   - 否则 → `Close` + 以 `ResumeID` + 新 model 重开（下一轮生效）。
-3. 失败则回滚会话状态并报告，不关闭旧进程。
-
-`/provider p`：
-1. 更新 `session.Agents[agent].Provider = p`。
-2. 不立即关闭旧进程（保留 native 线程供切回）。
-3. 下一轮按新 provider 的 thread 决定 handoff / resume。
-4. 旧进程在会话关闭或超过 `idle_timeout` 时回收（v1：会话结束/删除/应用退出时回收）。
-
-### 3.4 系统提示拼装
-
-每个 `(agent, provider, workflow, model)` 的 open 配置有指纹。内容：
-
-```
-[Loom base]
-You are "<agent>" in a shared Loom session. Other agents may also speak.
-The shared transcript is the source of truth. ...
-[Delegation]  (仅多 agent 时)
-To hand work to another agent, emit exactly one line:
-  @@<agent>: <message>
-[Native resume] (仅新线程)
-This is the first turn of a new native thread; a handoff summary follows if needed.
-[Workflow: <name> vX]
-<workflow body>
-[Workspace protocol]
-- append-only journal at .loom/journal.jsonl
-- decisions.md, notes/, tasks/, handoffs/
-```
-
-指纹变化（workflow 切换、system prompt 文件变更）→ 关闭并以 `NativeID` 重开（Claude），或更新 Codex 的下一轮前缀。
-
-## 4. Turn 生命周期
-
-```mermaid
-sequenceDiagram
-  participant U as 用户
-  participant E as Engine
-  participant S as Store
-  participant P as Provider
-  U->>E: Ask(session, agent, prompt)
-  E->>E: 获取 session 级 turn 锁（串行）
-  E->>S: AppendMessage(user, kind=prompt)
-  E->>E: ensureConversation() / 计算 handoff
-  E->>P: Turn(prompt=handoff+prompt, OnText=流式)
-  P-->>E: text chunks / tool events
-  E-->>U: 实时输出
-  U->>E: /cancel 或 Ctrl-C → ctx cancel
-  E->>P: Interrupt()（软）/ ctx cancel
-  P-->>E: result 或 ctx.Err()
-  E->>S: AppendMessage(assistant) + AppendEvent
-  E->>S: Thread.LastSeq = session.LastSeq
-  E->>E: 解析 [[delegate]]，按深度投递
-  E-->>U: 本轮结果 + 元数据
-```
-
-- **串行化**：同一会话同一时刻只允许一个 turn（含 A2A 递归）。REPL 在 busy 时输入走 steer，不并发开新 turn。
-- **中断**：ctx cancel → provider interrupt；若 CLI 5s 内不响应 → 杀进程组；已产出的部分文本以 `kind=interrupted` 落盘。
-- **插入**：支持 Steer 的 provider 直接注入；否则 engine 在 turn 结束后消费队列，自动发起后续 turn（最多 `max_followups` 轮）。
-- **A2A**：turn 完成后解析 delegation；每次投递先写 `kind=delegate` 的 user 消息，再运行目标 agent；深度/次数上限写事件并终止。
-
-### 4.1 A2A 协议
-
-用户侧：`@reviewer 请审阅`（路由，不产生 delegate 消息）。
-Agent 侧（输出中）：
-
-```
-@@reviewer: 请检查 internal/engine 的锁粒度
-```
-
-或 `[[delegate:reviewer]] 请检查...`。解析规则：
-
-- 行首 `@@name:` 或任意位置 `[[delegate:name]]`，消息为**该行剩余部分**（一行一条）。
-- 目标必须是已配置 agent 且不等于自己；未知目标写事件，不报错。
-- 每条 delegation 生成一个目标 agent 的 turn，`Depth+1`、`From=发送者`。
-- 深度 ≥ `a2a.max_depth`（默认 3）或单用户 turn 的 delegation 总数 ≥ `a2a.max_turns`（默认 8）→ 停止投递并记录原因。
-- 回复写入共享 transcript；发起者不会自动被再次唤醒（避免回环），除非目标显式 `@@` 回去。v1 默认单跳。
+每次执行前从当前知识和授权生成输入，执行后只把结果和线程进度写回最新会话。跨机器切换、重启和授权收回使用同一组[续接规则](ARCHITECTURE.md#5-续接与切换)。这样，同一名助手可以参加多个会话，各自保留进度。
 
 ## 5. 本地数据布局
 
 ```
 <LOOM_HOME>/                       默认 ./.loom（可用 LOOM_HOME 覆盖）
   config.json                      默认 provider / agent / 超时 / A2A 上限
-  providers.json                   provider 注册与模型列表
+  providers.json                   执行机独有的工具入口与候选模型
+  catalog.json                     全局助手、知识索引、技能、模型关联和 MCP 服务
   agents.json                      多 agent 定义
   sessions/<id>/
-    meta.json                      Session（含 Threads / Agents / LastSeq）
+    meta.json                      Session（含线程、助手实例、会话标签、人数上限和序号）
     messages.jsonl                 追加式 transcript（含 seq）
     events.jsonl                   追加式 turn 事件（provider/model/耗时/token/错误/切换）
   workspaces/<id>/                 默认工作目录（沙箱）
 ```
 
-`loom init` 在项目目录创建：
+Server 自动初始化新建的独立工作区，已有项目目录由用户自行维护。
 
 ```
 WORKSPACE.md
@@ -254,103 +62,174 @@ WORKSPACE.md
 notes/ decisions.md tasks/ handoffs/
 ```
 
-所有 JSON 写入使用临时文件 + rename；JSONL 使用 `O_APPEND` + fsync。删除会话 = 关闭 live 进程 → 删除 `sessions/<id>` → 若 workspace 位于 `workspaces/` 下则一并删除。
+会话元数据通过临时文件原子替换，消息与事件采用追加写入。删除空闲会话仅清理会话记录及其默认工作区，保留外部项目。
 
 ## 6. 工作流
 
-- 文件格式：frontmatter（`name/description/when_to_use/version`）+ 正文。
-- 加载优先级：`<cwd>/.loom/workflows` > `<LOOM_HOME>/workflows` > 内置（`workflows/*.md`，`go:embed`）。
+- 加载优先级：`<cwd>/.loom/workflows` > `<LOOM_HOME>/workflows` > 内置（`internal/knowledge/builtin/*.md`，`go:embed`）。
 - 工作流只影响系统提示，不进入代码分支；新增工作流无需编译。
-- 每轮把 `workflow name + sha256` 写入 `events.jsonl`，保证可追溯。
+- 每轮记录工作流名称。切换工作流时，`workflow.switch` 事件还记录内容哈希。
 - 内置：
   - `default`：普通协作，短 journal。
-  - `task-rsi`：任务执行 + 自我总结；append-only journal、检查点、完成定义。
-  - `architecture-rsi`：Loom 自身架构审查/重构流程。
-  - `review`：只读审查，输出问题清单与验证证据。
+  - `review`：提示 agent 只读审查，输出问题清单与验证证据。工作流不修改 provider 的权限模式。
 
-## 7. RSI
+## 7. 交互入口
 
-两条回路共用 `internal/rsi`，但输入/护栏不同：
+Web 默认监听 `0.0.0.0:7331`。监听非回环地址或配置反向代理入口时，用户在登录页输入访问密码。服务端验证后签发随机登录凭证，用 HttpOnly、SameSite=Lax 的 Cookie 传递，HTTPS 入口额外设置 Secure。凭证仅保存在服务端内存和浏览器中，12 小时后失效，退出登录时立即撤销，重启服务时全部清除。工作台与会话接口校验凭证，未登录的页面请求转到登录页，接口请求返回 401 且不触发浏览器认证弹窗。直接访问按连接的本地 IP 和端口校验 Host，代理访问按配置的入口校验 Host。请求携带 Origin 时必须匹配对应入口。访问密码保存在 Loom 数据目录，独立于执行机凭据。
 
-### 7.1 架构 RSI
+使用 `loom-server` 启动 [Web 工作台](COLLABORATION.md)，使用 `loom-runtime` 接入执行机。详见[快速开始](../README.md#快速开始)。
 
-```
-输入：CONSTITUTION.md（不可变原则）、ARCHITECTURE.md、README、git ls-files、最近 EVOLUTION 记录、测试结果
-步骤：review（只读）→ proposal.md → 人工确认 → evolve（独立分支）→ 实现 → go test → 记录 → 人工合并
-护栏：工作区干净；禁止在主分支实现；提案与实施分离；测试失败不得宣称成功；分支可丢弃
-```
+## 8. 错误处理与恢复
 
-`rsi review` 用 `plan` 权限模式（只读）；`rsi evolve` 用独立 git 分支 + `bypassPermissions`，结束后由 Loom 自己运行 `go test ./...` 并把结果追加到 `docs/rsi/EVOLUTION.md`。
+执行机拒绝未开放的 Harness 和超出授权范围的工具。启动或执行错误会返回给发起者。已经收到的部分输出随失败或中断状态保存。重启后调度器先补交待交付结果，再恢复等待。详见[错误与恢复](ARCHITECTURE.md#7-错误与恢复)。
 
-### 7.2 任务工作流 RSI
-
-```
-输入：某会话的 transcript + .loom/journal.jsonl + 现有工作流
-输出：.loom/workflows/proposed-<name>.md（草案，不自动启用）
-步骤：观察重复动作 → 提炼检查点/目录约定 → 写草案 → 人工 review → /workflow use
-```
-
-RSI 的“第一性原理”约束写在 `docs/rsi/CONSTITUTION.md`：需求优先于兼容、模块边界优先于复用、可读性优先于抽象、删除优先于新增。
-
-## 8. CLI 表面
-
-```
-loom [chat] [-s <session>] [-a <agent>] [-p <provider>] [-m <model>] [-w <workflow>] [--cwd <dir>]
-loom ask [flags] "<prompt>"
-loom sessions [--json]            历史会话
-loom history <id> [--limit N]     查看历史
-loom show <id>                    会话详情/线程映射
-loom rm <id> [--force]            删除历史
-loom rename <id> "<title>"
-loom agents | providers | models [-p name]
-loom workflows [--cwd dir]
-loom init [dir]
-loom status <id>
-loom rsi review|evolve|distill <session>|status
-loom version | help
-```
-
-REPL 斜杠命令：`/help /new /sessions /resume /delete /history /agent /agents /model /provider /workflow /status /cancel /steer /title /export /quit`。busy 时：`/cancel`、`/steer`、`/status`，其余文本视为插入问题。
-
-## 9. 错误处理与恢复
-
-- CLI 启动失败：返回 `provider "<p>" unavailable: exec: ...`，提示 `loom providers`。
-- 进程崩溃：`Conversation.Turn` 返回含 stderr 尾部的错误；线程 `NativeID` 保留，下一轮自动重启 + resume。
-- 协议行过大：reader buffer 32MB；扫描错误时杀掉进程组并报告。
-- 应用重启：session meta 中的 `Threads` 足以恢复；首次 turn 前不需要启动进程。
-- 中断超时：软中断 5s 无响应 → SIGTERM 组 → 2s → SIGKILL 组。
-- 上下文交接失败：不更新 `LastSeq`，下一轮重发 delta（at-least-once，可能重复但不会丢）。
-
-## 10. 测试策略
+## 9. 测试策略
 
 | 层 | 方式 |
 | --- | --- |
 | `store` | 临时目录单测：seq 单调、追加、删除、线程更新、原子写 |
-| `workflow` | frontmatter 解析、优先级、内置加载、系统提示 |
-| `engine` | fake provider：turn、模型切换、provider 切换 handoff、A2A 深度、steer 排队、删除 |
-| `provider/claude` | 假 CLI 脚本（JSONL）验证：init/resume、assistant 文本、set_model、interrupt、进程组清理 |
-| `provider/codex` | 固定 JSONL fixture 解析；假 codex 脚本验证 argv（exec vs resume） |
-| 真实 CLI | 1 条 `loom ask` smoke（极短 prompt），人工执行，不进 CI |
+| `knowledge` | 资源校验、工作流优先级和内置加载 |
+| `collaboration` | 模拟 Runtime 验证输入、模型继承、跨机交接、委派深度和删除 |
+| `harness/claude` | 假 CLI 脚本（JSONL）验证：init/resume、assistant 文本、set_model、interrupt、进程组清理 |
+| `harness/codex` | 固定 JSONL fixture 解析；假 codex 脚本验证 argv（exec vs resume） |
+| 真实 CLI | 使用 `LOOM_REAL_CLI` 显式启用适配器测试 |
 
-## 11. 风险与取舍
+## 10. 风险与取舍
 
 | 风险 | 取舍 |
 | --- | --- |
-| 不同 CLI 的上下文无法真正共享 | 明确“原生优先 + transcript delta 补齐”，并在 `/status` 标注 handoff 次数 |
-| Codex 无软中断/注入 | 能力降级为杀进程 + 下一轮补发；UI 明确提示 |
-| 多 agent 共享 cwd 可能互相踩文件 | 工作流要求“谁改什么”写清；v1 不做 per-agent worktree（避免复杂化），可在 RSI 中演进 |
+| 不同 CLI 的上下文无法真正共享 | 明确“原生优先 + transcript delta 补齐”，在线程元数据中记录交接次数 |
+| Codex 无软中断/注入 | 停止时终止当前进程组，用户可在下一轮继续 |
+| 多 agent 共享 cwd 可能互相踩文件 | 工作流要求“谁改什么”写清；v1 不做 per-agent worktree（避免复杂化） |
 | 长 transcript 导致 handoff 过大 | 预算截断（默认 8k runes）+ 工作流要求 journal/handoff 摘要 |
-| 自动 RSI 改坏自己 | 提案/实施分离、分支隔离、测试门禁、人工合并 |
-| 终端 busy 时输入与流式输出混杂 | v1 接受；提供 `/steer` 作为确定性入口，后续可引入 raw-mode 输入行 |
 
-## 12. 与 mini-multica 的关系
+## 11. 并发边界
 
-复用了其经过验证的核心：常驻 stream-json 进程、软中断、进程组托管、hook 注入、每 (session, agent) 独立 native 线程、共享 transcript。Loom 在此之上增加：
+一台机器可运行多个 Harness 实例。每轮执行同时占用机器和对应 Harness 的名额，任意一层达到上限就等待。调整并发上限只影响后续分配。助手数量、会话数量与运行中的进程数量相互独立。
 
-1. Provider 抽象与能力矩阵（不再绑定 ducc）。
-2. 每 (agent, provider) 线程 + `LastSeq` 上下文交接（支持跨 CLI 切换）。
-3. 模型/工作流热切换与会话级状态机。
-4. A2A delegation。
-5. Markdown 工作流注册表与脚手架。
-6. RSI 两条回路。
-7. 子命令 + 更完整的会话管理（删除/选择/状态）。
+## 12. 执行位置与工具授权
+
+Server 通过 Runtime 名称定位执行机。Runtime 在启动时选择开放范围，`--list` 仅预览，`--harness` 按配置名选择，`--discover` 显式启用全部可用项。未选择、选项冲突或任一指定项不可用时拒绝注册。详见[启动示例](../README.md#选择执行机上的-harness)。
+
+每轮执行前，引擎从在线清单解析助手指定的名称或该机默认项，将具体名称写入 `runtime.Task.Harness`。未开放的名称不会回退到默认项。Runtime 再次按本机开放列表检查。若默认项变化，新的 Harness 从共享记录接续，不复用其他 Harness 的原生线程。
+
+1. 每轮由引擎根据全局助手、会话设置和创建链得到获准工具名。即使恢复原生线程，也要按本轮的权限构造工具配置。
+2. 执行机上的 `harness.ResolveMCP` 按工具名查找本机配置。授权超出本机开放范围、配置错误或命令缺失时，直接返回错误。远程端点不接受服务配置。
+3. [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 在启动和恢复时都跳过用户配置，以免合并共享服务。按服务设置 `enabled_tools` 和 `required`，由 CLI 负责启动与实际工具发现。执行机明确开启自动批准时，只为本轮选中的操作设置 [工具审批模式](https://learn.chatgpt.com/docs/config-file/config-reference)。
+4. [Claude Code](https://code.claude.com/docs/en/cli-reference) 使用严格服务配置，启动时确认回调注册和工具清单。每次 PreToolUse 对照授权表，拒绝未授权的 MCP 操作，包括子助手发出的请求。自动批准与允许调用分别判断。
+5. Harness 自行处理工具结果。Loom 记录任务事件和回复，不解释文本形式的工具调用。运行中修改助手授权，从下一轮生效。
+
+这些约束覆盖 Loom 管理的 MCP 操作。执行机应信任本机配置、扩展和启动参数，另外限制 shell、文件与网络访问。工具过滤不能替代操作系统隔离或外部服务鉴权。机器页面显示本机声明的工具，无法保证远端服务此刻在线，也无法保证服务端工具清单与配置完全一致。
+
+## 13. 知识管理系统与实时协作系统
+
+### 系统边界
+
+两个系统在 Server 内按职责独立，执行机按[技术需求](../requirements/TECHNICAL.md)单独部署 Runtime。
+
+| 系统 | 自己维护的状态 | 与另一系统的交互 |
+| --- | --- | --- |
+| 知识管理系统 | 知识索引、来源、适用条件、关联和可见范围 | 对查询返回可见条目和来源引用，接收获授权的知识更新 |
+| 实时协作系统 | Agent、会话与任务、调度进度、执行和恢复记录 | 按问题与当前权限查找资料，显式提交可复用的经验和方法 |
+
+以退款为例，知识管理系统提供渠道政策的出处，实时协作系统取得本笔回执并判断是否逾期。具体订单的进度留在会话里。索引重建不会唤醒助手，调度器恢复也无需重建索引。工作流定义可通过索引发现，选用哪份工作流、执行到哪里由实时协作系统记录。
+
+### 本版实现范围
+
+- `internal/knowledge` 提供手工索引、关键词匹配、关联与可见范围检查。全局助手按名称引用优先条目，受限条目须明确授权。检索返回说明、适用条件和出处。规则按主题和显式条件核对。外部链接仍为引用，当前不自动读取外部站点，也不通过模型推断任意文档间的语义矛盾。
+- `internal/collaboration` 以 Session 组织工作，任务只占会话的一个可选字段。用户在 Web 确认状态与交付，直接子任务的结果通过会话消息回传。协作调度器恢复未完成的交付与等待，详见[任务状态](COLLABORATION.md#会话与任务)。
+- 同一会话仍按请求批次控制并发，单个请求内的多助手分工可并行，不同会话互不占用对方的请求位置。任意依赖条件调度及跨批次并行属于后续设计。
+
+### 本轮取材与交付复用
+
+- 先过滤不可见条目，再按问题和 `[[索引名]]` 选取候选。每个命中的规则主题检查所有可见来源。条件使用键值等值匹配，同条件的不同文本值标记为冲突，缺失条件时不带入规则值。单轮依据随输入消息落盘，跨助手交接只取消息正文。
+- 个人经验由全局助手和业务共同定位，须满足来源任务的已知条件。验收后负责人可起草方法，用户明确发布。个人经验和技能保存在资源库，工作流写入全局 Markdown 目录。原始消息、执行权限和机器凭据不自动复制。
+- 自主续答在真正执行前重新校验创建链、能力清单和剩余次数。预算在会话锁内扣减，委派次数仍有独立上限。临时授权只用于这次续答，后续普通执行通过会话记录接续，避免恢复临时授权的原生线程。
+- 机器按连接标识保存覆盖项。注册端同时检查机器总容量与单工具额度，等待者不占名额。释放、更新限额和上报库存会通知等待者。执行端对最终目录解析符号链接并校验工作根目录。切换目录不复用原生线程。
+- 恢复时先补交，再检查等待条件。负责人所在机器离线或指定工具未开放时继续等待，上线或开放清单变化时重新检查。点名与子任务交付分别由消息分派和调度器处理，工作流正文不参与事件判定。
+
+### 对象边界
+
+| 当前实现 | 目标设计 |
+| --- | --- |
+| 资源库保存全局助手，会话成员引用助手并记录局部设置 | 会话引用全局 Agent。其[能力视图](CONCEPTS.md#agent-是能力视图)通过长期职责与业务经验提供检索偏好和默认能力。Agent 维护基础指令、运行配置与创建权限 |
+| `Session.Task` 保存可选交付信息，每次 `Ask` 生成独立的 `RequestID` | 请求批次和业务任务分别跟踪。业务任务随 Session 持续存在，允许多轮追问、等待和交付。多项子任务分别拥有自己的子会话 |
+| 会话中按助手和 Provider 保存原生线程 | 执行层按会话、助手、执行机和 Harness 保存原生线程及已同步的消息位置，切换时从原会话补齐必要信息 |
+| `loom-runtime` 上报已开放的 Harness，使用并行工作线程领取任务 | Runtime 统一表示执行端，机器信息随 Runtime 管理。一个 Runtime 可启动多个 Harness 进程，总量和各 Harness 的执行名额分别控制 |
+| 同一会话只接收一个活动批次，批次内按助手排队 | Scheduler 按 `(SessionID, AgentID)` 串行投递，不同组合按执行容量并行 |
+
+### 统一知识索引
+
+Loom 统一管理知识的索引、适用边界和关联。内容可以留在本地文件、代码仓库、Wiki 或外部服务。用户按问题检索，无需先知道答案存在哪里，也无需把材料归入互斥的类型。
+
+#### 条目与来源
+
+一个条目描述一个可以独立查找的问题。名称和标签可重叠，条目间通过稳定标识引用，避免因改名而断开关联。
+
+| 信息 | 用途 |
+| --- | --- |
+| 名称、描述、标签 | 说明能解决什么问题，支持不同问法找到同一条目 |
+| 适用范围 | 标明业务、渠道、生效条件及排除情形，区分同名规则 |
+| 来源与使用入口 | 标明原始依据及其位置，列出可读取的段落、可装载的技能、可选用的工作流或可调用的工具 |
+| 关联与依赖 | 引用相关条目，区分可供参考的资料与完成工作必需的依据 |
+| 访问范围 | 指定谁可发现该条目，读取和操作仍受来源与执行端授权约束 |
+
+**同一条规则在相同适用条件下只维护一份。** 例如「退款时效」「多久到账」「退款超时」都能指向渠道政策。政策变更时只更新该来源，核账方法和投诉流程引用它，无需各自保存一份时限。
+
+| 要解决的问题 | 维护边界 | 可能的使用入口 |
+| --- | --- | --- |
+| 这笔退款承诺多久到账 | 渠道政策维护时限及适用条件 | 阅读政策原文，或通过 MCP 查询同一政策 |
+| 这笔退款是否逾期 | 核账方法维护如何核对回执、套用适用规则并给出证据 | 使用核账 Skill，按需查询渠道政策和实际回执 |
+| 逾期后如何处理 | 投诉流程维护升级、跟进和结单条件 | 采用投诉 Workflow，引用核账结果 |
+
+同一来源也能支持多个条目。例如「如何验证缺陷」和「评审结论怎么写」可以分别指向[评审工作流](../internal/knowledge/builtin/review.md)的 Method 和 Output 段落。来源位置或适用范围变化时更新对应条目，其他使用者继续引用原标识。
+
+#### 索引构建与实时执行
+
+索引构建可以随来源变化增量执行，也可以离线批量执行。语义分析可用于提取主题、关联不同问法、识别规则重叠。构建过程独立于消息处理，正在更新的条目在完成后再供检索。这个边界不要求额外部署服务。
+
+接收消息、恢复工作、记录结果都按操作类型和已有标识执行。需要新资料时才查询已构建的索引，语义检索可以辅助找候选项。普通对话无需额外调用模型为每条消息判定归属。索引尚未覆盖新资料时，已知且获授权的来源可以直接访问。若无法取得必要依据，只暂停依赖该依据的判断。
+
+#### 从检索到使用
+
+1. **查找。** 根据当前问题、业务条件和可见范围检索条目摘要。Agent 的能力视图影响候选顺序。检索阶段不读取全部原文，也不触发工具调用。
+2. **判断适用性。** 按业务、渠道和生效条件排除不适用的条目。缺少必要条件时先向发起人确认。
+3. **按需使用。** 按当前任务授权读取所选内容或使用相应入口，逐项检查所需依赖。MCP 工具由执行机上的 Harness 调用。来源失效、必需依赖不可用或操作未获授权时，说明缺少的依据或能力，停止依赖它的判断或操作。
+4. **核对依据并保留出处。** 若相同条件下的依据互相冲突，列出可见的冲突内容和出处，请维护者确认。搜索排名不能决定规则效力。在原会话的本次执行记录中保存依据和出处。新任务从来源获取适用内容，既往任务的原始证据留在原会话。
+
+### 从能力视图到本轮输入
+
+上下文是每次执行时按需组合的输入。会话和助手已经能确定工作范围，无需给 Context 分配独立标识或生命周期。普通会话也需要收发消息，Task 可在讨论中途加入，因此调度以会话和助手为单位。
+
+**任务进度、调度进度和线程进度分别记录。** 任务交付状态由 Task 维护。Scheduler 保存待投递消息、活动请求和等待条件，按请求匹配结果，重启后可恢复未完成的等待。执行层记录每个原生线程实际看到的消息位置。线程读过一条消息，不能据此判定委派已完成。一个助手等待期间，同一任务中的其他助手仍可运行。
+
+| 操作 | 定位依据 | 运行时行为 |
+| --- | --- | --- |
+| 收到消息 | 会话、发件人、收件人 | 原文写入会话，按点名或默认分工投递 |
+| 开始或继续执行 | 会话与助手 | 调度器确认可以执行后，结合助手配置、会话记录和匹配的线程组装输入 |
+| 收到执行结果 | 发起执行的会话、助手和请求 | 将结果关联到原请求，只推进匹配的工作，公开回复写回会话 |
+| 调整长期偏好 | 明确指定的助手、适用范围和设置项 | 检查修改权限，仅更新指定设置，向发起人反馈是否生效 |
+
+**本轮取材。** 先使用任务指定的资料、当前助手已选的引用和会话新增消息，再按需查找缺少的依据。每次读取都检查适用条件和当前权限。助手的默认引用只提供查找入口，无需预先加载全部正文。Loom 结合 Harness 已保留的对话补充本轮所需内容，排队和等待信息无需整体发给模型。
+
+**一条消息可以触发不同操作。** 例如「这笔退款先查流水，以后处理甲渠道退款也默认先查流水」。原话完整进入会话，助手在本轮理解并执行本次要求。要让偏好跨会话生效，用户或获授权的助手需单独更新小李在甲渠道的核账顺序。若更新未成功，本次仍可先查流水，但应说明长期偏好未保存。下一笔退款可以读取已保存的设置，无需重新分析历史对话或等待索引重建。
+
+**经验整理。** 用户或获授权的助手可以事后从已验证的结果中提炼可复用的判断，标注适用条件和依据。个人经验按助手和业务保存，团队通用方法维护在共享来源并通过索引引用。索引构建不改写助手配置，也不把原会话的回执或临时权限带入其他任务。
+
+### 验收场景
+
+以下覆盖完整目标，当前交付范围见[产品需求](../requirements/PRODUCT.md)。
+
+1. 同一助手参与两个会话，分别设置工作流并发送不同的标记消息。重启后分别追问，验证各自恢复原来的内容和进度。
+2. 把普通讨论转为任务，验证原有消息仍可见。另开子任务时只传入选定的背景，完成后结果送回发起会话。
+3. 负责人等待两份结果。第一份到达时先保存，第二份到达后继续执行。重复通知不重复唤醒，已取消的任务不会被迟到的结果重新启动。
+4. 在一个执行名额下验证等待和让出，在两个名额下验证同一助手跨会话并行。再收紧单个 Harness 的上限，验证其他 Harness 仍能利用剩余容量。
+5. 在一个会话中取消助手的工作，验证另一个会话中同一助手的运行与后续恢复不受影响。
+6. 给核账和客户端助手相同的模型、工具和资料访问权限。只提供同一笔退款的编号和问题，验证前者查阅渠道回执，后者查阅页面状态映射。改请核账助手处理积分退回，验证其引用积分规则，未带入退款流水。
+7. 用三种退款问法检索，验证能定位同一渠道政策。仅修改政策中的时限，经核账技能和投诉工作流发起新任务，验证两名获授权的助手均引用更新后的时限，历史任务的回执保持原样。
+8. 登记两个渠道的同名规则。验证指定渠道时选对规则，缺失渠道时要求补充，同一渠道和生效期内出现矛盾时报告冲突。记录命中率、找到依据的耗时和误用情况。
+9. 验证无权发现条目的助手看不到受限摘要。允许发现但未授权调用时，检索不触发 MCP，使用时拒绝调用。断开必需来源后，验证助手说明缺少的依据，不沿用旧任务结论。
+10. 同一核账助手在两个会话处理同渠道的不同退款。仅在 A 要求先查流水，B 沿用先查回执的偏好。两个会话都在等待时，向 B 交付回执，验证只唤醒 B。重启后恢复 A，验证它仍在等待自己的回执。
+11. A 收到回执并完成核对后，从结果中提炼一条仅适用于该渠道的核账经验。另开同渠道任务，验证可以引用该经验，输入中没有 A 的订单号和原始回执。再换渠道，验证该经验不适用，助手的默认查找顺序也未改变。
+12. 普通会话中两名助手分别等待回执和处理新消息。把讨论转为任务，确认等待关系和各自的消息位置不变。切换第二名助手的 Harness 后，验证只补齐该线程缺少的信息，第一名助手仍等原回执。回执到达后仅唤醒第一名助手，任务仍需按验收条件交付。
+13. 暂停索引构建，处理一条同时包含本次指令和长期偏好的消息。验证消息只记录一次，普通收发和恢复没有额外的语义分类调用。分别让设置更新成功和失败，检查用户收到的反馈以及下一会话实际采用的偏好。恢复索引构建后，验证没有重复执行原指令。
