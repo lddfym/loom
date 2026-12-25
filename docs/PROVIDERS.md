@@ -5,23 +5,24 @@
 
 ## 1. 契约
 
-Server 的执行边界是 `runtime.Executor`。它获取已注册机器的公开清单，下发并发设置，并通过 `Execute(ctx, task, stream)` 请求一次执行。任务含明确的 Harness 名称、目录、模型、提示、授权工具名和可选恢复标识。返回值为 `runtime.Result` 和错误。
+Server 的执行边界是 `protocol.Executor`。它获取已注册机器的公开清单，下发并发设置，并通过 `Execute(ctx, task, stream)` 请求一次执行。任务含明确的 Harness 名称、目录、模型、提示、授权工具名和可选恢复标识。返回值为 `runtime.Result` 和错误。
 
-执行机的本地适配器实现 `harness.Runner`。Runtime 从 `providers.json` 读取本机命令、环境与 MCP 设置。只有明确开放的配置会进入清单。每轮由 Worker 调用 `Open`、`Turn`、`Close`。原生线程可跨轮恢复，进程由当前轮次持有。
+执行机的本地适配器实现 `harness.Runner`。Runtime 从 `providers.json` 读取本机命令、环境与 MCP 设置。只有明确开放的配置会进入清单。Worker 持有进程池。支持常驻的会话可多次调用 `Turn`，回收时才调用 `Close`。
 
 ## 2. 能力声明
 
-`Runner.Capabilities()` 返回 `runtime.Capabilities`。机器页面展示适配器能力。当前 Web 调度允许停止整批任务，模型变更在下一轮生效。运行中的补充消息与进程内切换模型只属于本地适配器接口。
+`Runner.Capabilities()` 返回 `runtime.Capabilities`。机器页面展示适配器能力。Web 可终止一项执行或停止会话内全部工作。插话通过各自的原生控制接口投递。模型变更对尚未下发的工作生效。
 
-| 字段 | Claude Code | Codex exec |
+| 字段 | Claude Code | Codex App Server |
 | --- | --- | --- |
-| Streaming | 文本片段 | 完成的条目 |
-| SoftInterrupt | 支持 | 终止进程组 |
-| Steer | Hook 注入 | 不支持 |
-| LiveModelSwitch | set_model | 不支持 |
-| NativeResume | --resume | exec resume |
+| Persistent | 支持 | 支持 |
+| Streaming | 文本片段 | 文本增量与完成条目 |
+| SoftInterrupt | 支持 | turn/interrupt |
+| Steer | Hook 注入 | turn/steer |
+| LiveModelSwitch | set_model | 下一次 turn/start 指定 model |
+| NativeResume | --resume | thread/resume |
 
-## 3. Claude Code 适配器（`internal/harness/claude`）
+## 3. Claude Code 适配器（`internal/runtime/harness/claude`）
 
 适配器使用 Claude Code 的 stream-json 协议。使用其他封装命令时，需要同时支持严格 MCP 配置、工具清单和 PreToolUse 回调。见[执行位置与工具授权](DESIGN.md#12-执行位置与工具授权)。
 
@@ -98,44 +99,41 @@ UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop
 | `set_model` 控制请求 | 8s |
 | 软中断到进程退出 | 5s，随后 SIGTERM 组 |
 | SIGTERM 到 SIGKILL | 2s |
-| `Close` 宽限 | 1.5s |
+| `Close` 宽限 | 5s |
 
 stderr 保留尾部 2KB，进程异常退出时附在错误里。
 
-## 4. Codex 适配器（`internal/harness/codex`）
+## 4. Codex 适配器（`internal/runtime/harness/codex`）
 
-`codex exec` 是**每轮一个进程**，因此能力天然更窄：
+一个 Conversation 独占一个 `codex app-server --stdio` 进程及一个 Thread。不同 Conversation 可在同一调度池并行。进程按需启动，闲置时由调度池回收。
 
-```bash
-codex exec --json --skip-git-repo-check \
-  [-C <cwd>] [--model <model>] [--sandbox <mode>] \
-  [resume <thread-id>] -- <prompt>
+1. 通过 `initialize` 和 `initialized` 握手。读取工作目录的 `config/read`，在 `thread/start` 或 `thread/resume` 设置工作目录、sandbox、开发者指令和 MCP 授权。禁用已有 MCP 服务，若与 Loom 授权同名则拒绝启动，可为该配置指定独立 CODEX_HOME。用 `mcpServerStatus/list` 验证清单。没有人工审批入口时，拒绝交互式审批请求。
+2. 每轮通过 `turn/start` 发送输入、模型和思考强度。RPC ID 关联应答，Thread ID 加 Turn ID 关联通知。先到的通知暂存到确认本轮 ID 后再处理。文本增量走实时展示，完整消息、工具结果和用量走采集。仅最终回答进入对话。
+3. `turn/steer` 使用 expectedTurnId，收到匹配的 turnId 才确认已送达。`turn/interrupt` 指定 threadId 和 turnId，等待该轮 `turn/completed`。五秒内无法确认终态就关闭进程。正常软中断保留原生会话。
+4. `rpc.go` 负责 stdio 传输和生命周期，`codex.go` 负责会话和轮次控制，`events.go` 解析进度、工具结果和用量，`mcp.go` 负责授权。
+
+原生交互按 Execution 采集。Claude Code 从 stream-json 保留 assistant、工具结果、压缩边界与 result。Codex 保留匹配当前轮次的动作、完成消息、用量和终态。握手、审批通信和逐字增量不进记录库。两者均不扫描原生会话文件。采集范围和权限见[存储说明](STORAGE.md)。
+
+本机可用真实 Codex CLI 配合回环模拟模型验证执行、插话、软中断和恢复。
+
+```sh
+LOOM_TEST_CODEX=1 go test ./internal/runtime/harness/codex -run TestLocalAppServer -count=1
 ```
-
-- `--json` 输出 JSONL 事件；`thread.started` 里的 thread id 由 engine 持久化。
-- 下一轮用 `codex exec resume <id>` 续接原生上下文。
-- `--` 防止以 `-` 开头的 prompt 被当成 flag。
-- `SetModel` 只改状态：下一轮用新的 `--model` + 同一个 thread id 起进程。
-- `Interrupt` 杀当前进程组；thread 仍可 resume。
-- 能力声明：`Streaming=true`（item 级，不是 token 级）、`NativeResume=true`，其余三项为 `false`。
-
-Codex 的常驻 app-server（JSON-RPC `thread/start`、`turn/start`、`turn/steer`、
-`turn/interrupt`）是未来升级路径；届时只替换这个包，engine 不动。
 
 ## 5. 新增一个适配器
 
-1. **建包** `internal/harness/<name>/`，实现 `Runner` + `Conversation`。
+1. **建包** `internal/runtime/harness/<name>/`，实现 `Runner` + `Conversation`。
    不要导入 `collaboration`、`store`、`config`、`web`。
 2. **声明能力**：逐项问“真的支持吗？”，不支持就写 false，并在包注释里写降级后果。
 3. **翻译事件**：把 CLI 的私有 JSON 收敛成 `OnText` / `OnTool` / `runtime.Result`；
-   原始事件通过 `OnEvent` 透传用于调试。
+   允许采集的交互通过本轮 `Observer.Input` 和 `Observer.Output` 交给 Recorder。
 4. **托管进程**：用 `procutil` 建独立进程组；stdout 扫描 buffer 至少 32MB；
    stderr 保留尾部；`Close` 可重复调用。
 5. **注册**：在 `internal/runtime/worker/run.go` 的 `localAdapter` 中添加构造分支。
 6. **配置**：在 `providers.json` 里 `"type"` 指向该名字，可实例化多份（不同 command/env）。
 7. **测试**：
-   - argv/能力：纯函数单测（参考 `harness/codex/codex_test.go`）；
-   - 协议：用假 CLI 脚本喂固定 JSONL（参考 `harness/claude/claude_test.go`）；
+   - argv/能力：纯函数单测（参考 `internal/runtime/harness/codex/codex_test.go`）；
+   - 协议：用假 CLI 脚本喂固定 JSONL（参考 `internal/runtime/harness/claude/claude_test.go`）；
    - 真实 CLI：`LOOM_REAL_CLI=<bin>` 的 opt-in smoke，默认跳过。
 
 ## 6. 常见错误
@@ -144,6 +142,6 @@ Codex 的常驻 app-server（JSON-RPC `thread/start`、`turn/start`、`turn/stee
 | --- | --- |
 | `provider "x" unavailable` | 二进制不在 PATH；用 `command` 或 `LOOM_*_BIN` 指定 |
 | turn 永远不结束 | 没等到终止帧（如 `result`），或 stdin 被提前关闭 |
-| 换模型后上下文丢失 | 重启进程时没带 `--resume` / `resume <id>` |
+| 换模型后上下文丢失 | 重启进程时没带 `--resume` / `thread/resume` |
 | 中断后进程残留 | 只杀了子进程，没杀进程组 |
 | steer 串到子 agent | 没过滤 `parent_tool_use_id` / `agent_id` |

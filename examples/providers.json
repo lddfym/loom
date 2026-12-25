@@ -1,5 +1,6 @@
 {
   "default": "ducc",
+  "idle_timeout": "30m",
   "providers": {
     "ducc": {
       "type": "claude",
@@ -9,7 +10,8 @@
     },
     "claude": {
       "type": "claude",
-      "command": "claude"
+      "command": "claude",
+      "max_concurrency": 2
     },
     "codex": {
       "type": "codex",

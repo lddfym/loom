@@ -1,13 +1,14 @@
 package worker
 
 import (
-	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 
-	"loom/internal/harness"
-	"loom/internal/runtime"
+	"loom/internal/api/execution"
+	"loom/internal/runtime/config"
+	"loom/internal/runtime/harness"
 )
 
 func TestSelectionRequired(t *testing.T) {
@@ -22,11 +23,11 @@ func TestSelectionRequired(t *testing.T) {
 }
 
 func TestSelectLocalHarnesses(t *testing.T) {
-	exe, err := os.Executable()
+	exe, err := exec.LookPath("true")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Harnesses{DefaultProvider: "private", Providers: map[string]harness.Spec{
+	cfg := &config.Harnesses{DefaultProvider: "private", Providers: map[string]harness.Spec{
 		"build":   {Name: "build", Type: "codex", Command: exe},
 		"review":  {Name: "review", Type: "codex", Command: exe},
 		"private": {Name: "private", Type: "claude", Command: exe},
@@ -59,7 +60,7 @@ func TestSelectLocalHarnesses(t *testing.T) {
 func TestUnregisteredHarnessCannotRun(t *testing.T) {
 	e, c, f := pair(t)
 	ctx := runClient(t, e, c)
-	_, err := e.Execute(ctx, runtime.Task{Harness: "private", Prompt: "denied"}, runtime.Stream{})
+	_, err := e.Execute(ctx, protocol.ExecutionRequest{Cwd: ".", ID: "denied", Harness: "private", Prompt: "denied"}, protocol.Stream{})
 	if err == nil || !strings.Contains(err.Error(), "unavailable") || len(f.opened) != 0 {
 		t.Fatal(err)
 	}
@@ -70,7 +71,7 @@ func TestUnregisteredHarnessCannotRun(t *testing.T) {
 }
 
 func TestRegistrationSnapshot(t *testing.T) {
-	locals := map[string]Local{"build": {Adapter: &fake{}}}
+	locals := map[string]harness.Local{"build": {Adapter: &fake{}}}
 	c, err := New("https://example.org", "dev", "secret", t.TempDir(), "build", locals)
 	if err != nil {
 		t.Fatal(err)

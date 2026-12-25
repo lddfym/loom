@@ -13,13 +13,14 @@ import (
 	"syscall"
 	"time"
 
-	"loom/internal/collaboration"
-	"loom/internal/config"
-	"loom/internal/knowledge"
-	"loom/internal/runtime"
-	"loom/internal/runtime/registry"
-	"loom/internal/store"
-	"loom/internal/web"
+	"loom/internal/api/execution"
+	"loom/internal/api/storage"
+	"loom/internal/server/collaboration"
+	"loom/internal/server/config"
+	"loom/internal/server/knowledge"
+	"loom/internal/server/registry"
+	"loom/internal/server/store"
+	"loom/internal/server/web"
 )
 
 func Run(args []string) int {
@@ -53,7 +54,7 @@ func Run(args []string) int {
 		}
 	}
 	names := make([]string, 0, len(endpoints))
-	runners := map[string]runtime.Executor{}
+	runners := map[string]protocol.Executor{}
 	for name, ep := range endpoints {
 		names = append(names, name)
 		runners[name] = ep
@@ -66,18 +67,34 @@ func Run(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	eng := collaboration.New(cfg, st, runners, knowledge.NewWorkflows(cfg.Paths.Workflows))
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	scheduler := collaboration.NewScheduler(ctx, eng)
+	eng := collaboration.New(ctx, cfg, st, runners, knowledge.NewWorkflows(cfg.Paths.Workflows))
+
+	scheduler := eng.Scheduler
 	defer scheduler.Close()
 	catalog, err := eng.Catalog()
 	if err != nil {
 		return fail(err)
 	}
 	eng.ConfigureMachines(catalog)
+	storageURL, key := os.Getenv("LOOM_STORAGE_URL"), os.Getenv("LOOM_STORAGE_TOKEN")
+	if storageURL != "" && key == "" {
+		return fail(errors.New("missing LOOM_STORAGE_TOKEN"))
+	}
 	for _, endpoint := range endpoints {
+		if storageURL != "" {
+			endpoint.Storage = &storage.Access{URL: storageURL, Writer: storage.RuntimeKey(key)}
+			endpoint.ReadGrant = func(id string) string {
+				return storage.Grant(key, "GET /v1/artifacts/"+id+"/content", time.Now().Add(30*time.Minute))
+			}
+		}
+		if err := endpoint.Bind(cfg.Home); err != nil {
+			return fail(err)
+		}
+		endpoint.Reconcile = func(reports []protocol.Frame) ([]protocol.Frame, error) {
+			return scheduler.Reconcile(endpoint.Name(), reports)
+		}
 		endpoint.OnConnect(func() {
 			if err := scheduler.Restore(); err != nil && ctx.Err() == nil {
 				fmt.Fprintln(os.Stderr, "恢复调度失败", err)

@@ -4,14 +4,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
-
-	"loom/internal/config"
 )
 
 type options struct {
 	home, server, name, dir string
-	parallel                int
 	discover, list          bool
 	names                   []string
 }
@@ -19,11 +17,10 @@ type options struct {
 func parse(args []string) (options, error) {
 	var o options
 	fs := flag.NewFlagSet("loom-runtime", flag.ContinueOnError)
-	fs.StringVar(&o.home, "home", config.HomeFromEnv(), "directory containing providers.json")
+	fs.StringVar(&o.home, "home", home(), "directory containing providers.json")
 	fs.StringVar(&o.server, "server", "", "server's runtime API URL")
 	fs.StringVar(&o.name, "name", "", "runtime identity authorized by the server")
-	fs.StringVar(&o.dir, "cwd", ".", "root directory for local workspaces")
-	fs.IntVar(&o.parallel, "parallel", 2, "maximum concurrent turns")
+	fs.StringVar(&o.dir, "root", ".", "allowed filesystem root for Agent directories")
 	fs.BoolVar(&o.list, "list", false, "list available local Harness names and exit without connecting")
 	fs.BoolVar(&o.discover, "discover", false, "register all available local Harnesses configured at startup")
 	seen := make(map[string]bool)
@@ -52,8 +49,12 @@ func parse(args []string) (options, error) {
 	if !o.list && !o.discover && len(o.names) == 0 {
 		return o, errors.New("no Harness selected: use --list to inspect, --harness NAME to select, or --discover to register all available local Harnesses")
 	}
-	if o.parallel < 1 {
-		return o, errors.New("--parallel must be positive")
-	}
 	return o, nil
+}
+
+func home() string {
+	if dir := os.Getenv("LOOM_HOME"); dir != "" {
+		return dir
+	}
+	return ".loom"
 }

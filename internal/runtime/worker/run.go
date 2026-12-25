@@ -8,12 +8,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sync"
 	"syscall"
+	"time"
 
-	"loom/internal/harness"
-	"loom/internal/harness/claude"
-	"loom/internal/harness/codex"
+	"loom/internal/runtime/config"
+	"loom/internal/runtime/harness"
+	"loom/internal/runtime/harness/claude"
+	"loom/internal/runtime/harness/codex"
 )
 
 func Main(args []string) int {
@@ -33,7 +34,7 @@ func Main(args []string) int {
 
 // Resolve configuration names, not adapter types or executable paths.
 // The same restricted map drives both the report and all later dispatches.
-func selectLocals(cfg *Harnesses, o options) (map[string]Local, string, error) {
+func selectLocals(cfg *config.Harnesses, o options) (map[string]harness.Local, string, error) {
 	names := o.names
 	explicit := len(names) > 0
 	if !explicit {
@@ -42,12 +43,29 @@ func selectLocals(cfg *Harnesses, o options) (map[string]Local, string, error) {
 		}
 		names = cfg.ProviderNames()
 	}
-	locals := make(map[string]Local)
+	locals := make(map[string]harness.Local)
 	primary := ""
 	for _, name := range names {
 		spec, ok := cfg.Providers[name]
 		if !ok {
 			return nil, "", fmt.Errorf("unknown Harness %q", name)
+		}
+		idle := 10 * time.Minute
+		if spec.IdleTimeout != "" {
+			var err error
+			idle, err = time.ParseDuration(spec.IdleTimeout)
+			if err != nil || idle <= 0 {
+				return nil, "", fmt.Errorf("%s: invalid idle_timeout", name)
+			}
+		}
+		if spec.QueueLimit < 0 || spec.QueueLimit > 65536 {
+			return nil, "", fmt.Errorf("%s: invalid queue_limit", name)
+		}
+		if spec.MaxConcurrency < 0 {
+			return nil, "", fmt.Errorf("%s: invalid max_concurrency", name)
+		}
+		if !o.list {
+			harness.DiscoverModels(&spec)
 		}
 		adapter, err := localAdapter(spec)
 		if err != nil {
@@ -56,7 +74,11 @@ func selectLocals(cfg *Harnesses, o options) (map[string]Local, string, error) {
 			}
 			continue
 		}
-		locals[name] = Local{Cwd: spec.Cwd, Adapter: adapter, Tools: harness.ToolNames(spec), Permission: spec.PermissionMode, DefaultModel: spec.DefaultModel}
+		locals[name] = harness.Local{
+			Adapter: adapter, Tools: harness.ToolNames(spec), Permission: spec.PermissionMode,
+			MaxConcurrency: max(1, spec.MaxConcurrency), IdleTimeout: idle, QueueLimit: spec.QueueLimit,
+			Profiles: spec.Profiles, DefaultModel: spec.DefaultModel,
+		}
 		if primary == "" || (!explicit && name == cfg.DefaultProvider) {
 			primary = name
 		}
@@ -79,7 +101,12 @@ func localAdapter(spec harness.Spec) (harness.Runner, error) {
 }
 
 func run(o options) error {
-	cfg, err := LoadHarnesses(o.home)
+	os.Unsetenv("LOOM_UPLOAD_GRANT")
+	os.Unsetenv("LOOM_STORAGE_TOKEN")
+	token := os.Getenv("LOOM_RUNTIME_TOKEN")
+	os.Unsetenv("LOOM_RUNTIME_TOKEN")
+	os.Unsetenv("LOOM_RUNTIME_TOKENS")
+	cfg, err := config.LoadHarnesses(o.home)
 	if err != nil {
 		return err
 	}
@@ -100,9 +127,6 @@ func run(o options) error {
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
 		return fmt.Errorf("invalid workspace %q", o.dir)
 	}
-	token := os.Getenv("LOOM_RUNTIME_TOKEN")
-	os.Unsetenv("LOOM_RUNTIME_TOKEN")
-	os.Unsetenv("LOOM_RUNTIME_TOKENS")
 	c, err := New(o.server, o.name, token, cwd, primary, locals)
 	if err != nil {
 		return err
@@ -112,15 +136,5 @@ func run(o options) error {
 	for _, h := range c.report {
 		fmt.Fprintf(os.Stderr, "Loom runtime %s · Harness %s (primary=%t)\n", o.name, h.Name, h.Primary)
 	}
-	c.parallel = o.parallel
-	var wg sync.WaitGroup
-	results := make(chan error, o.parallel)
-	for i := 0; i < o.parallel; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); results <- c.Run(ctx) }()
-	}
-	err = <-results
-	stop()
-	wg.Wait()
-	return err
+	return c.Run(ctx)
 }

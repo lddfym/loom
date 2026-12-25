@@ -1,6 +1,6 @@
 # 工作流
 
-> 项目和全局工作流可直接修改，无需重新编译。内置模板随程序编译发布。每份工作流包含
+> 全局工作流可直接修改，无需重新编译。内置模板随程序编译发布。每份工作流包含
 > **工作流程**（步骤、检查点、完成定义）与**工作目录设计**（文件布局、追加还是重写、
 > 如何交接）。
 
@@ -38,9 +38,8 @@ frontmatter 是刻意裁剪的 YAML 子集，只识别四个键，均为 `key: v
 同名工作流按以下顺序覆盖：
 
 ```
-<cwd>/.loom/workflows/*.md      项目级（随仓库走）
 <loom home>/workflows/*.md      全局（跨项目）
-internal/knowledge/builtin/*.md  内置（go:embed）
+internal/server/knowledge/builtin/*.md  内置（go:embed）
 ```
 
 在 Web 输入框下方选择工作流。切换从下一轮生效，原生线程可用时按原生 ID 恢复。
@@ -54,12 +53,11 @@ internal/knowledge/builtin/*.md  内置（go:embed）
 
 ## 4. 工作目录设计（最重要的部分）
 
-创建会话且未填写项目目录时，Server 自动生成以下结构。重复初始化会保留已有文件。
+在成员设置中勾选初始化后，Runtime 在执行前补齐以下结构。重复初始化会保留已有文件。
 
 ```
 WORKSPACE.md          稳定概览，极少修改
 .loom/journal.jsonl    追加式事件日志，一行一个 JSON
-.loom/workflows/      项目级工作流
 notes/                长文笔记，一主题一文件，只增不改
 tasks/<task>.md       每个任务一份活计划（复选框，不是散文）
 handoffs/<task>-<n>.md 可恢复的状态快照
@@ -78,7 +76,7 @@ decisions.md          追加式决策记录：日期、决定、原因、否决�
 ### journal 行示例
 
 ```json
-{"ts":"2026-12-04T18:20:00Z","task":"t-42","event":"frame","goal":"修复流式输出丢字","done_when":"go test ./internal/harness/claude -run TestConversationHandshakeAndTurn 通过","risk":"假 CLI 与真实帧不一致"}
+{"ts":"2026-12-04T18:20:00Z","task":"t-42","event":"frame","goal":"修复流式输出丢字","done_when":"go test ./internal/runtime/harness/claude -run TestConversationHandshakeAndTurn 通过","risk":"假 CLI 与真实帧不一致"}
 {"ts":"2026-12-04T18:31:00Z","task":"t-42","event":"verify","command":"go test ./...","exit":0}
 ```
 
@@ -95,7 +93,7 @@ You are "<agent>" — <description>.
 
 ## Loom session
 Session / Working directory / Agents in this session
-共享 transcript 是事实源；回答要自包含
+只接收定向消息，交接时写清需要的背景
 
 ## Talking to other agents        （仅多 agent）
 @<agent>: <message> 的规则与限制
@@ -112,7 +110,7 @@ Session / Working directory / Agents in this session
 
 ## 6. 写一份新工作流
 
-在项目的 `.loom/workflows/check.md` 中写入以下内容。
+在「资源库 → 工作流」新建 `check`，或在 Server 的 `<loom home>/workflows/check.md` 中写入以下内容。
 
 ```markdown
 ---
@@ -128,4 +126,4 @@ version: 1
 4. 将复现命令和验证结果追加到 .loom/journal.jsonl，长输出放在 notes/。
 ```
 
-在新建会话时选择对应的 Server 项目目录，在工作流列表中选择 `check`。
+在会话的工作流列表中选择 `check`。

@@ -3,3 +3,4 @@ research/repos/
 .loom/
 *.test
 coverage.out
+loom-data/

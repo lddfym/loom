@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `coder/agentapi` | PTY + HTTP/SSE 包装 CLI | 反面教材：屏幕抓取不可靠 |
 | `claude-agent-sdk-python` | Claude Code stream-json / control 协议 | 第一期适配器的协议依据 |
-| `openai/codex` | `exec --json` 与 app-server JSON-RPC | 第二期适配器；app-server 是升级路径 |
+| `openai/codex` | `exec --json` 与 app-server JSON-RPC | 使用常驻 App Server |
 | `claude-squad` | tmux + git worktree + 多实例 | 进程/工作区隔离可借鉴，状态抓取不可取 |
 | `opencode` | 大型 TS monorepo 的会话/事件设计 | 只借数据契约，不复制框架 |
 | `ruvnet/claude-flow` | agent、workflow | Markdown 适合描述由 agent 判断的步骤 |
@@ -36,20 +36,11 @@
   `PostToolUse`、`PostToolUseFailure`、`Stop`；`Stop` 用 `decision=block` 让循环继续。
 - 中断后进程与原生 session 仍在，这是“软中断”能成立的原因。
 
-**Loom 的选择**：这些细节全部封在 `internal/harness/claude`，engine 只看到能力矩阵。
+**Loom 的选择**：这些细节全部封在 `internal/runtime/harness/claude`，engine 只看到能力矩阵。
 
-## 4. Codex：能力更窄，路径清晰
+## 4. Codex 的原生接口
 
-`codex exec --json` 是每轮一个进程，`thread.started.thread_id` 可用
-`codex exec resume <id>` 续接。因此：
-
-- 有原生 resume，但没有软中断、没有中途注入、不能 live 换模型；
-- 中断只能杀进程组，且 interrupted turn **不发终止事件**，包装层必须自己合成“已中断”；
-- 常驻 app-server（JSON-RPC：`thread/start`、`turn/start`、`turn/steer`、`turn/interrupt`）
-  才能补齐这些能力，是明确升级路径。
-
-**Loom 的选择**：v1 用 `exec`，如实声明 4 个 false，由 engine 降级；不为了对齐 Claude
-而伪造能力。
+Loom 使用 [App Server](https://developers.openai.com/codex/app-server/) 复用 Thread、控制运行中的 Turn 和采集原生动作。历史核对可通过 `thread/turns/list` 的 full 视图或 `thread/items/list` 读取。Loom 回放读取自己的 Record，避免重读原生历史造成跨轮重复。验证命令见[适配器](PROVIDERS.md)。
 
 ## 5. claude-squad / opencode：编排层该拥有什么
 
@@ -95,5 +86,5 @@ Loom 将工作流写成 Markdown，由 agent 读取执行。进程管理、委�
 ## 9. 仍未验证 / 后续
 
 - Claude `initialize` 响应结构、`--resume` 是否受 cwd 限制；
-- Codex app-server 的 `turn/steer` 语义与逐工具权限回调；
+- Codex App Server 的逐工具交互审批；
 - 不同 CLI 版本对 flags 的兼容性——适配器启动时应做一次廉价握手探测；
