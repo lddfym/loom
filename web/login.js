@@ -22,8 +22,8 @@ form.onsubmit = async event => {
       return;
     }
     password.value = '';
-    const check = await fetch('/', {method:'HEAD',redirect:'manual'});
-    if (!check.ok) {
+    const check = await fetch('/api/auth', {method:'POST', headers:{'X-Loom':'1'}});
+    if (check.status !== 204) {
       message.textContent = '密码正确，但未能保持登录。请允许此站点使用 Cookie，并检查代理配置。';
       return;
     }

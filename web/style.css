@@ -1,5 +1,6 @@
 :root{font:14px/1.55 system-ui,sans-serif;color:#20312e;--muted:#687773;--line:#e3e8e5;--green:#126653;--mint:#e3f2e9}
 *{box-sizing:border-box}
+body.loading{visibility:hidden}
 body{margin:0;display:grid;height:100dvh;grid-template-columns:236px minmax(0,1fr) 272px}
 button,select,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:white;padding:8px 11px;max-width:100%}
 button,select{cursor:pointer}

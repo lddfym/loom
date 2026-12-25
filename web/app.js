@@ -17,7 +17,7 @@ function options(el, pairs, selected) {
 async function request(action, input = {}) {
   const r = await fetch('/api/'+action, {method:'POST',headers:{'X-Loom':'1','Content-Type':'application/json'},body:JSON.stringify({id,...input})});
   if (r.status===401) location.replace('/login.html'+location.hash);
-  if (!r.ok) throw new Error((await r.text()).trim());
+  if (!r.ok) throw Object.assign(new Error((await r.text()).trim()), {status:r.status});
   if (r.status===204) return;
   return r.json();
 }
@@ -40,11 +40,13 @@ async function refresh(reset=false) {
     data=next;
     if (!id && data.sessions?.length) return selectSession(data.sessions[0].id);
     render(reset);
+    document.body.classList.remove('loading');
     if(data.run?.Active||data.session?.executions?.some(x=>x.State==='unknown'&&!x.Confirmed)) timer=setTimeout(()=>refresh(),550);
     else if(data.session?.status==='waiting') timer=setTimeout(()=>refresh(),3000);
   } catch(e) {
-    if(revision!==token) return;
+    if(revision!==token || e.status===401) return;
     if(id && (e.message.includes('not found')||e.message.includes('invalid session id'))) return selectSession('');
+    document.body.classList.remove('loading');
     showError(e);
     if(data?.run?.Active||data?.session?.status==='waiting') timer=setTimeout(()=>refresh(),1800);
   }
@@ -423,7 +425,7 @@ $('logout').onclick=async()=>{
 
 async function storageRequest(params,options={},after=''){
   const grant=await request('storage',params);
-  const url=new URL(grant.url);
+  const url=new URL(grant.url,location.origin);
   if(after)url.searchParams.set('after',after);
   const response=await fetch(url,{...options,redirect:'error',credentials:'omit',headers:{Authorization:'Bearer '+grant.token}});
   if(!response.ok)throw new Error(response.status===410?'内容已回收':'存储访问失败 '+response.status);

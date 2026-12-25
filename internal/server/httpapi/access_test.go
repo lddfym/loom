@@ -1,4 +1,4 @@
-package web
+package httpapi
 
 import (
 	"context"
@@ -55,12 +55,10 @@ func TestRemoteAccess(t *testing.T) {
 	} {
 		request("POST", tc.host, tc.origin, "/api/login", good, nil, 403)
 	}
-	if w := request("GET", host, "", "/", "", nil, 302); w.Header().Get("Location") != "/login.html" {
-		t.Fatal("missing login redirect")
+	for _, path := range []string{"/", "/login.html", "/login.js", "/style.css"} {
+		request("GET", host, "", path, "", nil, 404)
 	}
-	for _, path := range []string{"/login.html", "/login.js", "/style.css"} {
-		request("GET", host, "", path, "", nil, 200)
-	}
+	request("POST", host, origin, "/api/auth", "{}", nil, 401)
 	request("POST", host, origin, "/api/state", "{}", nil, 401)
 	request("POST", host, origin, "/api/login", "", nil, 403)
 	request("POST", host, origin, "/api/login", `{"password":"wrong"}`, nil, 401)
@@ -73,12 +71,11 @@ func TestRemoteAccess(t *testing.T) {
 		return cookies[0]
 	}
 	a, b := login(), login()
-	request("GET", host, "", "/", "", a, 200)
-	request("HEAD", host, "", "/", "", a, 200)
-	request("GET", host, "", "/app.js", "", a, 200)
+	request("POST", host, origin, "/api/auth", "{}", a, 204)
+	request("GET", host, "", "/app.js", "", a, 404)
 	request("POST", host, origin, "/api/logout", "{}", a, 204)
 	request("POST", host, origin, "/api/state", "{}", a, 401)
-	request("GET", host, "", "/", "", b, 200)
+	request("POST", host, origin, "/api/auth", "{}", b, 204)
 	s.logins.Store(b.Value, time.Now().Add(-time.Second))
 	request("POST", host, origin, "/api/state", "{}", b, 401)
 	s.access.origin = "https://" + host

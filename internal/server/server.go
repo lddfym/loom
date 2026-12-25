@@ -1,4 +1,4 @@
-// Package server assembles the Web service without local executable adapters.
+// Package server assembles the API service without local executable adapters.
 package server
 
 import (
@@ -17,10 +17,10 @@ import (
 	"loom/internal/api/storage"
 	"loom/internal/server/collaboration"
 	"loom/internal/server/config"
+	"loom/internal/server/httpapi"
 	"loom/internal/server/knowledge"
 	"loom/internal/server/registry"
 	"loom/internal/server/store"
-	"loom/internal/server/web"
 )
 
 func Run(args []string) int {
@@ -115,7 +115,7 @@ func Run(args []string) int {
 	}
 	defer ln.Close()
 	addr := ln.Addr().(*net.TCPAddr)
-	handler, err := web.NewHandler(ctx, scheduler, addr, *origin)
+	handler, err := httpapi.NewHandler(ctx, scheduler, addr, *origin)
 	if err != nil {
 		return fail(err)
 	}

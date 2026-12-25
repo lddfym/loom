@@ -1,4 +1,4 @@
-package web
+package httpapi
 
 import (
 	"errors"
@@ -11,7 +11,19 @@ import (
 	api "loom/internal/api/storage"
 )
 
-type storageAccess struct{ base, key string }
+type storageAccess struct {
+	base, key  string
+	sameOrigin bool
+}
+
+// A reverse proxy can route /v1 directly to Storage. The Runtime still
+// receives the absolute URL, while browsers can use a relative grant URL.
+func (s storageAccess) webBase() string {
+	if s.sameOrigin {
+		return ""
+	}
+	return s.base
+}
 
 func readStorage() (storageAccess, error) {
 	base := strings.TrimRight(os.Getenv("LOOM_STORAGE_URL"), "/")
@@ -23,7 +35,7 @@ func readStorage() (storageAccess, error) {
 	if err != nil || key == "" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Path != "" || u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
 		return storageAccess{}, errors.New("invalid storage origin or missing LOOM_STORAGE_TOKEN")
 	}
-	return storageAccess{base, key}, nil
+	return storageAccess{base: base, key: key, sameOrigin: os.Getenv("LOOM_STORAGE_SAME_ORIGIN") == "1"}, nil
 }
 func validArtifact(id string) bool {
 	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
@@ -61,5 +73,5 @@ func (s *server) storageGrant(in request) (any, error) {
 			return nil, errors.New("当前会话无此资源")
 		}
 	}
-	return map[string]string{"url": s.store.base + path, "token": api.Grant(s.store.key, op+" "+path, time.Now().Add(5*time.Minute))}, nil
+	return map[string]string{"url": s.store.webBase() + path, "token": api.Grant(s.store.key, op+" "+path, time.Now().Add(5*time.Minute))}, nil
 }

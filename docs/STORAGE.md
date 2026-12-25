@@ -4,7 +4,7 @@
 
 ```bash
 export LOOM_STORAGE_URL=http://127.0.0.1:7332
-export LOOM_WEB_ORIGIN=http://127.0.0.1:7331
+export LOOM_WEB_ORIGIN=http://127.0.0.1:8555
 read -rsp 'Storage token: ' LOOM_STORAGE_TOKEN
 export LOOM_STORAGE_TOKEN
 ./bin/loom-storage --dir .loom/storage
@@ -13,6 +13,8 @@ export LOOM_STORAGE_TOKEN
 Server 启动前设置相同的 LOOM_STORAGE_URL 和 LOOM_STORAGE_TOKEN。Runtime 初次连接获取存储地址及写入凭据。更换存储地址或密钥后重启相关进程。跨机需配置可达的 HTTPS 入口，Storage 可放在 TLS 反向代理后，LOOM_WEB_ORIGIN 要与浏览器地址的协议、主机和端口完全一致。配置 LOOM_IMPORT_HOSTS 为逗号分隔的可信 HTTPS 主机名可开启链接转存，默认关闭，拒绝重定向。
 
 ## 数据流
+
+若反向代理将浏览器同源的 `/v1/` 路由到 Storage，可在 Server 设置 `LOOM_STORAGE_SAME_ORIGIN=1`。浏览器拿到相对路径，Runtime 仍使用 `LOOM_STORAGE_URL`。Storage 的 `LOOM_WEB_ORIGIN` 应与浏览器入口一致。见[部署说明](DEPLOY.md)。
 
 - Web 选择文件或输入允许的链接。浏览器从 /api/storage 取得短期授权后直接访问 /v1/artifacts 或 /v1/artifacts/import。会话只保存引用。Runtime 在助手工作目录中创建临时输入目录，下载完成才排队，结束后清理。文件按 ID 命名，目前作为本地路径提供给工具。
 - 在执行详情下载输入或产物，使用“回放执行记录”查看该轮保留的输入、已送达插话、原生调用与结果、用量及最终回复。记录可能包含系统指令、命令与文件内容。常见凭据字段和凭据格式会被遮盖，但无法识别任意文本中的全部敏感信息。部署时限制读取权限，将存储目录置于助手可访问工作区之外。

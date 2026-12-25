@@ -1,4 +1,4 @@
-package web
+package httpapi
 
 import (
 	"context"
@@ -23,8 +23,9 @@ func TestLoopbackBoundary(t *testing.T) {
 		host, origin, path, header string
 		code                       int
 	}{
-		{s.host, "", "/", "", 200},
-		{"other.example", "", "/", "", 403},
+		{s.host, "", "/", "", 404},
+		{s.host, "", "/api/auth", "1", 204},
+		{"other.example", "", "/api/auth", "1", 403},
 		{s.host, "https://other.example", "/api/state", "1", 403},
 		{s.host, "", "/api/ask", "", 403},
 	} {
@@ -170,5 +171,18 @@ func TestServerWithoutRuntime(t *testing.T) {
 	id := created.(*collaboration.Session).ID
 	if _, err := srv.action("ask", request{ID: id, Text: "hello"}); err == nil || !strings.Contains(err.Error(), "Runtime") {
 		t.Fatal(err)
+	}
+}
+
+func TestStorageSameOrigin(t *testing.T) {
+	const base = "http://127.0.0.1:7332"
+	t.Setenv("LOOM_STORAGE_URL", base)
+	t.Setenv("LOOM_STORAGE_TOKEN", "test")
+	for mode, want := range map[string]string{"": base, "1": ""} {
+		t.Setenv("LOOM_STORAGE_SAME_ORIGIN", mode)
+		s, err := readStorage()
+		if err != nil || s.base != base || s.webBase() != want {
+			t.Fatal(mode, err)
+		}
 	}
 }

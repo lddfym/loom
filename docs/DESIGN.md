@@ -9,8 +9,9 @@
 
 ```mermaid
 flowchart LR
-  SERVER[loom-server] --> UI[Web]
-  UI --> ENG[collaboration]
+  UI[Web] -->|/api/| SERVER[loom-server]
+  UI -->|/v1/| STORAGE[loom-storage]
+  SERVER --> ENG[collaboration]
   ENG --> STORE[store]
   ENG --> WF[knowledge]
   ENG --> EP[internal/server/registry]
@@ -23,6 +24,8 @@ flowchart LR
 Server 管理资源、会话和任务调度。每台执行机通常运行一个 Runtime。同机与跨机使用相同的接入流程。
 
 ## 2. 模块划分
+
+部署包按 `bin/` 和 `web/` 组织，所有启动参数和凭据在部署时提供。Nginx 直接提供 `web/` 静态资源，将 `/api/` 转给 Server，将 `/v1/` 转给 Storage。Server 只签发访问授权，Runtime 继续使用独立存储地址。
 
 `cmd/` 负责启动。服务实现分别位于 `internal/server`、`internal/runtime` 和 `internal/storage`，通过 `internal/api` 约定通信内容。会话持久化由 `internal/server/store` 负责，独立存储服务负责文件和执行记录。
 
@@ -76,9 +79,9 @@ notes/ decisions.md tasks/ handoffs/
 
 ## 7. 交互入口
 
-Web 默认监听 `0.0.0.0:7331`。监听非回环地址或配置反向代理入口时，用户在登录页输入访问密码。服务端验证后签发随机登录凭证，用 HttpOnly、SameSite=Lax 的 Cookie 传递，HTTPS 入口额外设置 Secure。凭证仅保存在服务端内存和浏览器中，12 小时后失效，退出登录时立即撤销，重启服务时全部清除。工作台与会话接口校验凭证，未登录的页面请求转到登录页，接口请求返回 401 且不触发浏览器认证弹窗。直接访问按连接的本地 IP 和端口校验 Host，代理访问按配置的入口校验 Host。请求携带 Origin 时必须匹配对应入口。访问密码保存在 Loom 数据目录，独立于执行机凭据。
+Server API 默认监听 `0.0.0.0:7331`。监听非回环地址或配置反向代理入口时，用户在登录页输入访问密码。服务端验证后签发随机登录凭证，用 HttpOnly、SameSite=Lax 的 Cookie 传递，HTTPS 入口额外设置 Secure。凭证仅保存在服务端内存和浏览器中，12 小时后失效，退出登录时立即撤销，重启服务时全部清除。工作台首次加载时请求会话状态，收到 401 后转到登录页。登录成功后用 `POST /api/auth` 验证浏览器是否保留 Cookie，返回 204 后回到工作台。直接访问按连接的本地 IP 和端口校验 Host，代理访问按配置的入口校验 Host。请求携带 Origin 时必须匹配对应入口。访问密码保存在 Loom 数据目录，独立于执行机凭据。
 
-使用 `loom-server` 启动 [Web 工作台](COLLABORATION.md)，使用 `loom-runtime` 接入执行机。详见[快速开始](../README.md#快速开始)。
+使用静态文件服务部署 [Web 工作台](COLLABORATION.md)，使用 `loom-runtime` 接入执行机。详见[快速开始](../README.md#快速开始)。
 
 ## 8. 错误处理与恢复
 

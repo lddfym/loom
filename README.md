@@ -18,35 +18,31 @@ Loom 提供本地运行的多助手工作台，通过 Web 页面管理会话与�
 - **委派任务**。agent 用一行 `@name 任务` 投递任务，回复写回同一份会话记录。
 - **复用工作流**。把步骤和验收条件写进全局 Markdown 工作流，无需重新编译。
 
-`loom-server` 提供 Web 工作台并调度任务，`loom-runtime` 在执行机启动编码工具。两者可同机部署，数据保存在本地文件中。开发前请先读[开发指南](AGENTS.md)。
+独立的 `web/` 提供工作台，`loom-server` 提供 API 并调度任务，`loom-runtime` 在执行机启动编码工具。两者可同机部署，数据保存在本地文件中。开发前请先读[开发指南](AGENTS.md)。
 
 ## 快速开始
 
-要求 Go 1.24+。先编译并在执行机查看候选工具。查看列表无需启动 Server。
+部署到独立目录时，执行 `./scripts/package.sh`。默认产物为 `dist/loom-<系统>-<架构>.tar.gz`。也可以传入输出目录，例如 `./scripts/package.sh ../loom-review/packages`。解压后按包内的 [README](docs/DEPLOY.md) 启动。部署包包含三个程序、Web 静态资源、Nginx 示例配置和使用说明。
+
+从源码启动需要 Go 1.24+ 和 Nginx。在仓库根目录以普通用户执行以下命令。示例仅开放本机访问，执行端可将 `codex` 换成列表中其他已配置的工具。
 
 ```bash
 go build -o bin/ ./cmd/...
 ./bin/loom-runtime --list
-```
-
-以下示例在同一台机器上用两个终端运行。先用 `openssl rand -hex 32` 生成独立令牌，在两个终端分别通过 `read -rsp 'Runtime token: ' DEV_TOKEN` 输入同一个值。令牌只用于 Runtime 连接。
-
-**终端一**启动 Server，允许名为 `dev` 的 Runtime 连接。
-
-```bash
-LOOM_RUNTIME_TOKENS="{\"dev\":\"${DEV_TOKEN}\"}" ./bin/loom-server
-```
-
-**终端二**启动 Runtime。将 `codex` 替换为列表中要开放的配置名，将工作根目录设为实际项目目录。
-
-```bash
+mkdir -p logs
+nginx -p "$PWD/" -c deploy/nginx.conf
+DEV_TOKEN=$(openssl rand -hex 32)
+LOOM_RUNTIME_TOKENS="{\"dev\":\"${DEV_TOKEN}\"}" ./bin/loom-server \
+  --host 127.0.0.1 --origin http://127.0.0.1:8555 &
+server_pid=$!
 LOOM_RUNTIME_TOKEN="$DEV_TOKEN" ./bin/loom-runtime --name dev \
-  --server ws://127.0.0.1:7443 --root "$PWD" --harness codex
+  --server ws://127.0.0.1:7443 --root "$PWD" --harness codex &
+runtime_pid=$!
 ```
 
-只运行 `./bin/loom-server` 也能管理资源和会话。未配置 Runtime 凭据时不会开启任务端口，Server 也不会使用本机安装的编码工具。执行任务前先在「资源库与机器 → 机器」确认 Runtime 在线。
+打开 `http://127.0.0.1:8555`，使用 `.loom/web.password` 中的密码登录。执行任务前在「资源库与机器 → 机器」确认 Runtime 在线。省略 Runtime 和 Server 的 `LOOM_RUNTIME_TOKENS` 仍可管理资源和会话。启用附件和回放见[部署说明](docs/DEPLOY.md)。
 
-Web 默认监听全部 IPv4 网卡（`0.0.0.0:7331`）。本机打开 `http://127.0.0.1:7331`，其他机器使用开发机的实际 IP。在开发机另一个终端执行 `cat .loom/web.password` 查看首次启动时生成的密码，在登录页只需填写该密码。重启后密码不变。
+在同一终端执行 `kill "$runtime_pid" "$server_pid"` 和 `nginx -p "$PWD/" -c deploy/nginx.conf -s quit` 停止示例服务。
 
 新建会话时给初始助手指定工作目录，填 `.` 使用执行机允许的根目录。其他成员首次执行前也要在「编辑」中指定各自的目录。先添加名为 `reviewer` 的助手，再试下面的并行分工。右侧选择默认助手、工具和模型，输入框下方可切换工作流。用 Shift + Enter 换行，在同一条消息中分工。
 
@@ -55,16 +51,14 @@ Web 默认监听全部 IPv4 网卡（`0.0.0.0:7331`）。本机打开 `http://12
 @reviewer 检查关键测试覆盖，报告最重要的缺口
 ```
 
-两个助手会并行执行，结果写回当前会话。刷新页面可继续查看进度。每项工作都可单独停止，输入框旁的「全部停止」取消本会话所有未结束的工作。关闭页面后服务继续运行，在启动终端按 Ctrl-C 结束服务。请勿让多个 Server 同时写同一个会话。
+两个助手会并行执行，结果写回当前会话。刷新页面可继续查看进度。每项工作都可单独停止，输入框旁的「全部停止」取消本会话所有未结束的工作。关闭页面后服务继续运行。请勿让多个 Server 同时写同一个会话。
 
 两个程序各自默认使用当前目录下的 `.loom/`，可用 `--home DIR` 或 `LOOM_HOME` 分别指定目录。
 执行机 CLI 不在 `PATH` 时，可在启动 Runtime 前设置 `LOOM_CLAUDE_BIN` 或 `LOOM_CODEX_BIN`。
 
 ### 从其他机器访问
 
-默认启动时，页面和 API 都需要登录。如需仅允许本机访问，可运行 `./bin/loom-server --host 127.0.0.1`。只监听回环地址且未配置外部入口时，无需登录。
-
-通过反向代理访问时，追加 `--origin https://loom.example.com`，填写浏览器实际使用的协议、域名及非默认端口。代理须保留原始 Host、Origin、X-Loom 和 Cookie 请求头，以及 Set-Cookie 响应头，入口路由需在代理侧配置。配置外部入口后，本机访问也须登录。
+将 Nginx 的监听地址和域名改为实际入口，Server 的 `--origin` 设为浏览器的完整来源，例如 `https://loom.example.com`。代理须保留原始 Host、Origin、X-Loom 和 Cookie 请求头，以及 Set-Cookie 响应头。静态页面公开可读，工作台通过受保护的 API 获取用户数据。仅监听回环地址且未配置外部入口时，Server 允许本机免登录，切勿将这种配置用于代理。
 
 登录有效期为 12 小时，刷新页面无需重新输入密码。可在侧栏底部退出登录。退出或重启服务后需重新登录。若提示无法保持登录，请检查浏览器是否允许当前站点使用 Cookie。
 
@@ -74,7 +68,7 @@ Loom 自身提供 HTTP，登录凭据和会话内容会以明文传输。在不�
 
 | 命令 | 作用 |
 | --- | --- |
-| `loom-server [--host 0.0.0.0] [--port 7331] [--origin URL]` | Web 工作台与任务调度 |
+| `loom-server [--host 0.0.0.0] [--port 7331] [--origin URL]` | HTTP API 与任务调度 |
 | `loom-runtime --list` | 在执行机查看可用的 Harness 配置名 |
 | `loom-runtime --server URL --name NAME --root DIR --harness NAME` | 仅开放指定的 Harness，可多选 |
 | `loom-runtime --server URL --name NAME --root DIR --discover` | 自动开放本机配置中可用的所有 Harness |

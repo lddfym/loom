@@ -1,4 +1,4 @@
-package web
+package httpapi
 
 import (
 	"loom/internal/server/collaboration"

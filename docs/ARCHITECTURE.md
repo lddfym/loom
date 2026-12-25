@@ -14,7 +14,9 @@ flowchart LR
 
 ## 服务与包
 
-根目录保留一个 Go 模块。`cmd/` 只放可执行入口，`internal/` 按共享协议和三个服务分包。Web 静态资源和内置工作流随使用它们的包一起编译。构建命令仍为 `go build -o bin/ ./cmd/...`。
+根目录保留一个 Go 模块。`cmd/` 只放可执行入口，`internal/` 按共享协议和三个服务分包。前端源码在 `web/`，Go 构建只嵌入内置工作流。构建命令仍为 `go build -o bin/ ./cmd/...`。
+
+[打包脚本](../scripts/package.sh)将三个程序和同版 Web 资源放在一个可独立解压的目录中。Nginx 从 `web/` 直接提供页面和脚本，转发 `/api/` 给 Server，转发 `/v1/` 给 Storage。前端可独立替换。部署目录与可写数据目录分开，升级程序无需覆盖数据。详见[部署说明](DEPLOY.md)。
 
 | 目录 | 决策和数据 |
 | --- | --- |
@@ -27,7 +29,8 @@ flowchart LR
 | internal/server/collaboration/execution | 执行状态、来源、撤回条件和等待窗口 |
 | internal/server/registry | 连接、实例归属、能力清单、路由和终态确认 |
 | internal/server/store、internal/server/config | 本机会话、消息、用量、配置和目录 |
-| internal/server/web | 工作台、浏览器登录、执行控制和存储授权 |
+| web | 工作台页面、交互和 API 调用 |
+| internal/server/httpapi | 浏览器登录、会话管理、执行控制和存储授权 |
 | internal/runtime/config、internal/runtime/worker | 本地命令配置、连接、重连、在途请求与控制回执 |
 | internal/runtime/prepare | 校验工作目录和准备附件，失败或取消不进入就绪队列 |
 | internal/runtime/scheduler | 每个配置一个事件循环，处理就绪队列、评分、分配和回收时机 |

@@ -1,12 +1,10 @@
-// Package web serves Loom's embedded workspace.
-package web
+// Package httpapi exposes the Loom workspace API.
+package httpapi
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net"
 	"net/http"
 	"strings"
@@ -15,9 +13,6 @@ import (
 	"loom/internal/server/collaboration"
 	"loom/internal/server/knowledge"
 )
-
-//go:embed static/*
-var assets embed.FS
 
 type server struct {
 	store     storageAccess
@@ -44,17 +39,18 @@ func NewHandler(ctx context.Context, scheduler *collaboration.Scheduler, addr *n
 }
 
 func (s *server) handler() http.Handler {
-	static, _ := fs.Sub(assets, "static")
-	files := http.FileServer(http.FS(static))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' "+s.store.base+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
 		if !s.authorize(w, r) {
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
-			files.ServeHTTP(w, r)
+		if r.URL.Path == "/api/auth" {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		var in request

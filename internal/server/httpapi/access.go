@@ -1,4 +1,4 @@
-package web
+package httpapi
 
 import (
 	"crypto/rand"
@@ -93,8 +93,7 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "invalid origin", http.StatusForbidden)
 		return false
 	}
-	api := strings.HasPrefix(r.URL.Path, "/api/")
-	if api && (r.Method != http.MethodPost || r.Header.Get("X-Loom") != "1") {
+	if r.Method != http.MethodPost || r.Header.Get("X-Loom") != "1" {
 		http.Error(w, "invalid request", http.StatusForbidden)
 		return false
 	}
@@ -108,8 +107,6 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		Secure: r.TLS != nil || (proxy && strings.HasPrefix(external, "https://"))}
 	prior, _ := r.Cookie(cookie.Name)
 	switch r.URL.Path {
-	case "/login.html", "/login.js", "/style.css":
-		return true
 	case "/api/login":
 		s.login(w, r, cookie)
 		return false
@@ -127,11 +124,7 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 	}
-	if !api && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		http.Redirect(w, r, "/login.html", http.StatusFound)
-	} else {
-		http.Error(w, "请重新登录", http.StatusUnauthorized)
-	}
+	http.Error(w, "请重新登录", http.StatusUnauthorized)
 	return false
 }
 

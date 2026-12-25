@@ -4,3 +4,5 @@ research/repos/
 *.test
 coverage.out
 loom-data/
+/dist/
+/logs/
