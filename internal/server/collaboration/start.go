@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/ai/execution"
+	"loom/internal/server/collaboration/messaging"
 )
 
 // Resolve the route and build the prompt from the same catalog snapshot.
 // A nonempty wait reason leaves the configuration editable.
-func (s *Scheduler) prepareTurn(sess *Session, w *work) (turnPlan, string, error) {
+func (s *Scheduler) prepareTurn(sess *Session, w *work, ledger *messaging.Ledger, queue []*messaging.Delivery) (turnPlan, string, error) {
 	// A change of route or eligibility must not leave a stale waiter at the head.
 	keep := false
 	defer func() {
@@ -69,6 +71,11 @@ func (s *Scheduler) prepareTurn(sess *Session, w *work) (turnPlan, string, error
 	}
 	s.refill(pool)
 
+	// Waiting and withdrawn deliveries never enter the prompt policy.
+	if err := s.prepareInput(sess, w, ledger, queue); err != nil {
+		return turnPlan{}, "", err
+	}
+
 	// Session data loaded for this turn is private to the planner.
 	key := ThreadKey(w.Agent, a.Provider)
 	if thread, ok := sess.Threads[key]; ok && thread.Instance != m.Instance {
@@ -80,6 +87,26 @@ func (s *Scheduler) prepareTurn(sess *Session, w *work) (turnPlan, string, error
 	plan.executor = ep
 	plan.task.Generation = m.Generation
 	return plan, "", err
+}
+
+func (s *Scheduler) prepareInput(p *Session, w *work, ledger *messaging.Ledger, q []*messaging.Delivery) error {
+	d := q[0]
+	a := p.Agents[w.Agent]
+	ids := ai.FirstInput(q, ledger, p.InputHints, func(request string) bool { return s.batches[request] != nil })
+	var backgroundPolicy ai.Background
+	if d.Origin == "" && (a.Epoch <= 1 || a.ClearedThrough != nil) {
+		backgroundPolicy = ai.Background{Policy: s.workspace.selection, Limit: p.Policy.Recent}
+		if a.ClearedThrough != nil {
+			backgroundPolicy.After = *a.ClearedThrough
+		}
+	}
+	j, background, err := ai.PrepareInput(s.workspace.interaction, ledger, d, ids, p.InputHints[d.MessageID], backgroundPolicy)
+	if err != nil {
+		return err
+	}
+	w.Assignment = j
+	w.Inputs = []execution.Input{{MessageIDs: ids, BackgroundIDs: background, State: "submitted"}}
+	return nil
 }
 
 func (s *Scheduler) release(w *work) {

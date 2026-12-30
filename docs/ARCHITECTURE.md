@@ -2,6 +2,8 @@
 
 > 本文说明现有实现。重构以[整体架构定稿](ARCHITECTURE-PLAN.md)为准，目标协议扩展见第 8 节，验收见第 11 节。
 
+Web 与 Harness 共用一个 HTTP 监听器，分别使用浏览器认证和执行期授权。Web、Trigger、MCP 主动发言及 Harness 最终答复均以 `member.Outgoing` 提交给 `commitOutgoing`。发表可不带收件人，自动投递另行计数。同一尝试可主动发表多次，再独立决定是否发布最终答复。
+
 Loom 管理 AI 工作所需的知识、上下文与协作。知识目录维护可复用资源和边界，协作系统维护对话、成员和执行关系。两者同在 Server 内。用户只需创建 Session，也可以为它指定目标、负责人、验收条件和子会话。
 
 ```mermaid
@@ -29,12 +31,23 @@ flowchart LR
 | internal/api/storage | 单帧标识、存储批次、对象元数据与访问授权 |
 | internal/server | 启动、注册监听、装配和关闭 |
 | internal/server/knowledge | 资源索引、可见范围、条件和工作流加载 |
-| internal/server/collaboration | 发布、逐人投递、成员调度、上下文选择、模型输入输出转换、计划与交接 |
-| internal/server/collaboration/execution | 尝试、输入证据、来源与下发窗口 |
-| internal/server/registry | 连接、实例归属、能力清单、路由和终态确认 |
+| internal/server/collaboration | 跨组件业务操作、事务和执行循环 |
+| internal/server/collaboration/session | 设置、负责人校验、群策略参数 |
+| internal/server/collaboration/messaging | 消息原文、群内顺序、收件唯一性、审批记录与撤回 |
+| internal/server/collaboration/member | 按成员 ID 组织收件视图、地址与引用解析、Outgoing 发言意图 |
+| internal/server/collaboration/member/human | 将编辑器文本、附件和默认目标转换为发言意图 |
+| internal/server/collaboration/member/ai | 成员绑定、合并与追加判断、上下文选择、输入构建、主动发送、交互策略接口 |
+| internal/server/collaboration/trigger | 定时、周期和空闲计划的进度 |
+| internal/server/collaboration/member/ai/execution | 尝试、输入证据、来源与下发窗口 |
+| internal/server/runtimemanager | 连接、实例归属、能力清单、路由和终态确认 |
 | internal/server/store、internal/server/config | 本机会话、消息、用量、配置和目录 |
 | web | 工作台页面、交互和 API 调用 |
-| internal/server/httpapi | 浏览器登录、会话管理、执行控制和存储授权 |
+| internal/server/transport/http | 共享监听入口的路由、Host、Origin 和请求大小限制 |
+| internal/server/transport/webapi | /api/ 下的 Web 登录、会话管理、执行控制和存储授权 |
+| internal/server/transport/mcp | /mcp 上的 Streamable HTTP 和执行级身份绑定 |
+| internal/server/policies/context/recent | 在可见候选中按时间倒序选择近期背景 |
+| internal/server/policies/interaction/standard | 系统提示、当前与追加输入、知识与上下文重建的表达、文本协作语法 |
+| internal/server/policies/interaction/hybrid | 复用标准渲染，增加 MCP 说明模板、字面答复与静默约定 |
 | internal/runtime/config、internal/runtime/worker | 本地命令配置、连接、重连、在途请求与控制回执 |
 | internal/runtime/execution | 一次交互的输入顺序、首批合并、原生追加、交付结论与输出编号 |
 | internal/runtime/prepare | 校验工作目录和准备附件，失败或取消不进入就绪队列 |
@@ -49,23 +62,33 @@ flowchart LR
 
 ## 组件关系与数据
 
+`transport/webapi` 接收 Web 操作，`transport/mcp` 处理 Streamable HTTP。编辑器发言由 human.Compose 组织，工具发言由 ai.Send.Compose 组织。二者都返回 member.Outgoing，在会话提交范围内复核目标并写入 messaging.Ledger。定时消息保持固定收件人，正文按原文投递。
+
+AI 调度器按 MemberID 读取待消费收件，按投递位置排序。切换来源群时强制分轮。项目消息的 Delivery 位于团队负责人的收件序列中，origin_session 定位原群，正文只在原群历史中保存。显式向父群汇报时，父群只记录团队署名，子群私有的 ProjectPost 关联实际操作者和尝试。收件目标在投递时确定，换人不迁移存量 Delivery。
+
+Server 分别装配 `ai.ContextSelection` 与 `ai.Interaction`。Scheduler 取得名额后才准备输入。AI Member 先验证和展开必需引用，再把允许选择的历史文本交给背景策略。策略返回候选 ID，成员端复核范围、数量与字节预算，按原始顺序装入输入。清空时保存群历史位置，后续只自动选择该位置之后的新背景。外群输入关闭自动背景。执行快照记录两个策略 ID。
+
+`ai.Interaction` 处理模型表达。同一个策略负责首条与追加的 Render、系统与单轮输入的 Build、最终输出的 Decode 及工具说明。标准策略与 hybrid 通过 Go 组合复用。协议字段、授权、投递顺序、引用有效性、实际入账和提交点固定。成员发言的工具权限由服务端复核。策略没有存储和调度依赖。
+
+`thread.go` 只保存与判断原生会话绑定。选择策略或交互策略 ID、实际系统指令、已用知识项或其规则值改变时，停止复用旧绑定。旧执行补回时只按原交互策略解析，版本不匹配则记录错误。选择可见历史时按尝试和交付证据还原本人的输入、递归引用及发言。模型只接收策略渲染后的有界材料。新负责人默认不接收前任记录，用户可在空闲换人时明确交接。交接保存可重建的尝试关联，不复制原生会话。
+
 `Engine` 装配 Workspace 与成员 Scheduler。HTTP 和时钟从 Engine 进入。发送、撤回、审批、成员参与设置及计划操作与成员提交共用准入锁，业务变更写入成功后才通知相关调度。AI 成员共用一份调度实现，各群各成员分别维护队首和等待状态。
 
 | 组件职责 | 代码位置 | 生效边界 |
 | --- | --- | --- |
-| Messaging | `messaging.go`、`publication.go`、`coordination.go` | 在会话写事务中发布正文、核验目标、建立逐人投递和计数。待审批动作保留成员 ID 和完整分工。跨群只保存目标群 ID，实际投递时解析现任 Owner |
-| AI Member | `ai_member.go`、`context_selection.go`、`prompt.go` | Scheduler 决定合并、追加和开新轮。正式提交时记录输入来源与本轮可寻址的成员和群 |
+| Messaging | `messaging.go`、`publication.go`、`coordination.go` | 在会话写事务中发布正文、核验目标、建立逐人投递和计数。同群待审批动作保留原消息 ID 和收件成员 ID。跨群只保存目标群 ID，实际投递时解析现任 Owner |
+| AI Member | `ai_member.go`、`member/ai/`、`plan.go`、`history.go` | Scheduler 决定合并、追加和开新轮。正式提交时记录输入来源与本轮可寻址的成员和群 |
 | 结果处理 | `result.go`、`recovery.go` | 实时和恢复结果共用收尾事务。成功后才通知其他群和确认回执 |
-| Runtime 管理 | `registry/server.go`、`start.go` | Registry 维护实例、代次和逐输入证据。调度按代次恢复未出队占位，核对前不放行该连接上的新首帧 |
+| Runtime 管理 | `runtimemanager/server.go`、`start.go` | RuntimeManager 维护实例、代次和逐输入证据。调度按代次恢复未出队占位，核对前不放行该连接上的新首帧 |
 
 这些边界在同一进程内通过方法与数据约定实现。文件存储与准入锁仍会串行化部分跨群操作。
 
 | 决策 | 实现 | 写入或读出 |
 | --- | --- | --- |
-| 发布给谁 | messaging.go、coordination.go | 静态 Message、群位置、Delivery 或待放行目标 |
+| 发布给谁 | messaging/、messaging.go、coordination.go | 静态 Message、群位置、Delivery 或待放行目标 |
 | 何时创建消息 | trigger.go | 到期检查、创建者、目标、下次触发时间 |
 | 每名成员何时消费 | ai_member.go、start.go | 从 Delivery 派生 Inbox，提交时建立 Execution 与输入映射 |
-| 带哪些历史、如何表达 | context_selection.go、prompt.go、thread.go | Context Selection 选择历史和递归引用，临时 PromptData 交给渲染逻辑 |
+| 带哪些历史、如何表达 | member/ai/context_selection.go、history.go、plan.go、policies/context/、policies/interaction/ | Context Selection 选择历史和递归引用，临时 PromptData 交给渲染逻辑 |
 | 如何收尾 | result.go、recovery.go | 逐项交付、终态、回复、协作决定及计数，提交成功后确认回执 |
 
 ## 一轮执行
@@ -73,12 +96,12 @@ flowchart LR
 1. 发布时保存一份原文，按成员去重收件。消息和尝试的 ID 独立。群内序号用于引用，投递顺序用于成员消费，交互 index 用于逐帧确认。
 2. 每名成员只检查自己的队首。提交前可合并连续项，提交后可追加到当前交互。独立项划分新轮起点。此时固定环境和输入来源。
 3. Runtime 准备文件，按池调度，Adapter 调用 Harness。执行过程通过 Recorder 单独记录。预览不进入群历史。
-4. 正常与恢复路径共同调用 commitResult。输出转为一条新消息，显式点名可产生新的收件关系。用户发言使旧待批项过期。
+4. 正常与恢复路径共同调用 commitResult。执行内可通过 MCP 独立发言多次。最终输出经策略解析后可以静默，也可以产生一条发言和相应收件。用户发言使旧待批项过期。
 5. 确定未送达的追加优先另开一轮。交付未知与执行结果未知分别保存，只阻塞相关成员。跳过、重投和撤回规则见[协作说明](COLLABORATION.md)。
 
 ## 文件提交范围
 
-首版由单个 Server 独占数据目录。一个群的事实、收件、计划和尝试在同一份 schema 2 的 `meta.json` 中，以临时文件替换提交。运行事件仍写入独立的 `events.jsonl`。跨群变更在同一进程锁下更新两个文件，失败时尝试还原目标群。启动若发现 `pending-pair.json` 会停止恢复，须核对所列两群及备份后再清理标记。两次替换没有断电原子性。当前按秒检查计划及可用性，大群组的扫描和快照写入成本仍需实测。
+首版由单个 Server 独占数据目录。一个群的事实、收件、计划和尝试在同一份 schema 3 的 `meta.json` 中，以临时文件替换提交。运行事件仍写入独立的 `events.jsonl`。跨群变更在同一进程锁下更新两个文件，失败时尝试还原目标群。启动若发现 `pending-pair.json` 会停止恢复，须核对所列两群及备份后再清理标记。两次替换没有断电原子性。当前按秒检查计划及可用性，大群组的扫描和快照写入成本仍需实测。
 
 ## 续接与切换
 

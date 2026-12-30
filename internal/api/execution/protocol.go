@@ -78,6 +78,7 @@ type Publisher struct {
 	Argument string `json:"argument"`
 }
 type ExecutionRequest struct {
+	MemberGrant   string            `json:"member_grant,omitempty"`
 	Publisher     *Publisher        `json:"publisher,omitempty"`
 	ReadGrants    map[string]string `json:"read_grants,omitempty"`
 	Artifacts     []string          `json:"-"`

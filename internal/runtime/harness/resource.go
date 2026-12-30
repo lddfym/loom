@@ -24,6 +24,10 @@ type Resource struct {
 // instructions, MCP grants and working directory for its entire lifetime.
 func (p *Resource) Matches(t protocol.ExecutionRequest) bool {
 	a := p.binding
+	// A CLI process can retain MCP credentials for its entire lifetime.
+	if a.MemberGrant != "" || t.MemberGrant != "" {
+		return false
+	}
 	if health, ok := p.conv.(interface{ Alive() bool }); ok && !health.Alive() {
 		return false
 	}
@@ -103,7 +107,7 @@ func (l Local) Execute(ctx context.Context, t protocol.ExecutionRequest, proc *R
 		}
 		started = time.Now()
 		conv, err := l.Adapter.Open(ctx, OpenOptions{
-			Publisher: t.Publisher, Env: env, Tools: t.Tools, Cwd: dir, PermissionMode: l.Permission,
+			MemberGrant: t.MemberGrant, Publisher: t.Publisher, Env: env, Tools: t.Tools, Cwd: dir, PermissionMode: l.Permission,
 			Model: t.Model, Effort: t.Effort, ResumeID: t.ResumeID, SystemPrompt: t.SystemPrompt,
 		})
 		if err != nil {
@@ -149,7 +153,7 @@ func (l Local) Execute(ctx context.Context, t protocol.ExecutionRequest, proc *R
 	}
 	out.Result = res
 	caps := l.Adapter.Capabilities()
-	reusable := caps.Persistent && res.NativeID != "" && !res.IsError
+	reusable := t.MemberGrant == "" && caps.Persistent && res.NativeID != "" && !res.IsError
 	if health, ok := proc.conv.(interface{ Alive() bool }); ok && !health.Alive() {
 		reusable = false
 	}

@@ -2,47 +2,12 @@ package collaboration
 
 import (
 	"errors"
-	"fmt"
-	"loom/internal/server/collaboration/execution"
-	"regexp"
-	"slices"
-	"strconv"
-	"strings"
 	"time"
-)
 
-type Block struct {
-	Group     string `json:"session_id,omitempty"`
-	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	MemberID  string `json:"member_id,omitempty"`
-	MessageID string `json:"message_id,omitempty"`
-	Artifact  string `json:"artifact_id,omitempty"`
-}
-type Delivery struct {
-	MessageID string               `json:"message_id"`
-	MemberID  string               `json:"member_id"`
-	Agent     string               `json:"agent"`
-	Order     int64                `json:"order"`
-	Position  int64                `json:"position"`
-	NewTurn   bool                 `json:"new_turn"`
-	State     string               `json:"state"`
-	Reason    string               `json:"reason,omitempty"`
-	Attempt   string               `json:"execution_id,omitempty"`
-	Index     int                  `json:"index"`
-	Created   time.Time            `json:"created"`
-	Job       execution.Assignment `json:"job"`
-}
-type plannedDelivery struct {
-	MemberID string               `json:"member_id"`
-	Job      execution.Assignment `json:"job"`
-}
-type Approval struct {
-	Group     string            `json:"group,omitempty"`
-	MessageID string            `json:"message_id"`
-	Jobs      []plannedDelivery `json:"jobs,omitempty"`
-	State     string            `json:"state"`
-}
+	"loom/internal/server/collaboration/member"
+	"loom/internal/server/collaboration/member/human"
+	"loom/internal/server/collaboration/messaging"
+)
 
 func (s *Session) NewMemberID() string {
 	for {
@@ -60,229 +25,102 @@ func (s *Session) name(id string) string {
 	}
 	return ""
 }
-func (s *Session) Publish(m Message) Message {
+func (s *Session) Publish(m messaging.Message) messaging.Message {
 	if m.ID == "" {
 		m.ID = NewUUID()
 	}
 	if m.Ts.IsZero() {
 		m.Ts = time.Now().UTC()
 	}
-	s.LastSeq++
-	m.Seq = s.LastSeq
 	m.SessionID = s.ID
-	s.History = append(s.History, m)
-	return m
+	return s.Ledger.Publish(m)
 }
-func (s *Session) message(id string) *Message {
-	for i := range s.History {
-		if s.History[i].ID == id {
-			return &s.History[i]
-		}
-	}
-	return nil
-}
-func (s *Session) delivery(mid, member string) *Delivery {
-	for i := range s.Deliveries {
-		d := &s.Deliveries[i]
-		if d.MessageID == mid && d.MemberID == member {
-			return d
-		}
-	}
-	return nil
-}
-func (s *Session) deliver(m Message, j execution.Assignment, independent bool) {
-	member := s.Agents[j.Agent]
-	if s.delivery(m.ID, member.ID) != nil {
+
+func (s *Session) deliver(m messaging.Message, name string, newTurn bool) {
+	a := s.Agents[name]
+	d, created := s.Ledger.Deliver(m, a.ID, name, newTurn)
+	if !created {
 		return
 	}
-	s.LastOrder++
-	j.Input = ""
-	d := Delivery{MessageID: m.ID, MemberID: member.ID, Agent: j.Agent, Order: s.LastOrder, Position: s.LastOrder, Created: m.Ts, State: "pending", Job: j, NewTurn: independent}
-	if member.Offline || s.timedOut(member, time.Now()) {
-		d.State = "skipped"
-		d.Reason = "offline"
+	if a.Offline || s.timedOut(a, time.Now()) {
+		d.State, d.Reason = "skipped", "offline"
 	} else {
-		s.resetIdle()
-	}
-	s.Deliveries = append(s.Deliveries, d)
-}
-func (s *Session) inbox() []*Delivery {
-	var list []*Delivery
-	for i := range s.Deliveries {
-		d := &s.Deliveries[i]
-		if d.State == "pending" {
-			list = append(list, d)
-		}
-	}
-	slices.SortStableFunc(list, func(a, b *Delivery) int { return int(a.Position - b.Position) })
-	return list
-}
-func (s *Session) resetApprovals() {
-	s.AutoCount = 0
-	for i, a := range s.Approvals {
-		if a.State == "waiting" {
-			s.Approvals[i].State = "expired"
-		}
+		s.Triggers.ResetIdle()
 	}
 }
-
-// Resolve addresses and references once. Only explicit, unquoted tokens in
-// ordinary text are actionable. The original text remains available for display.
-var marker = regexp.MustCompile("@群\\[[a-f0-9-]+\\]|`[^`]*`|@\\[[a-zA-Z0-9_-]+\\]|@[-_\\pL\\pN]+|\\[\\[#[0-9]+\\]\\]")
-
-type markerRange struct{ start, end int }
-type parsedMessage struct {
-	text   string
-	tokens []markerRange
-	group  string
-}
-
-// Determine the transaction's group from the exact same unquoted tokens
-// used to resolve members and references in the transaction.
-func parseMessage(text string) parsedMessage {
-	parsed := parsedMessage{text: text}
-	offset := 0
-	var fence string
-	for _, line := range strings.SplitAfter(text, "\n") {
-		base := offset
-		offset += len(line)
-		trim := strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(trim, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
-			fence = trim[:3]
-			continue
-		}
-		if strings.HasPrefix(trim, ">") || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
-			continue
-		}
-
-		for _, at := range marker.FindAllStringIndex(line, -1) {
-			token := line[at[0]:at[1]]
-			if token[0] == '`' || (at[0] > 0 && line[at[0]-1] == '\\') {
-				continue
-			}
-
-			parsed.tokens = append(parsed.tokens, markerRange{base + at[0], base + at[1]})
-			if strings.HasPrefix(token, "@群[") {
-				parsed.group = token[len("@群[") : len(token)-1]
-			}
-		}
-	}
-	return parsed
-}
-
-func (msg parsedMessage) resolve(s *Session, snapshot *execution.Snapshot) ([]Block, []string, error) {
-	var blocks []Block
-	var targets []string
-	var problem error
-	model := snapshot != nil
-	add := func(t string) {
-		if t != "" {
-			blocks = append(blocks, Block{Type: "text", Text: t})
-		}
-	}
-	last := 0
-	for _, pos := range msg.tokens {
-		token := msg.text[pos.start:pos.end]
-		var b Block
-		if strings.HasPrefix(token, "@群[") {
-			group := token[len("@群[") : len(token)-1]
-			if !model || !slices.Contains(snapshot.Groups, group) {
-				problem = errors.New("跨群发送由群负责人发起")
-				continue
-			}
-			b = Block{Type: "group", Group: group}
-		} else if token[0] == '@' {
-			name := token[1:]
-			byID := name[0] == '['
-			if byID {
-				name = s.name(name[1 : len(name)-1])
-				if name == "" {
-					problem = fmt.Errorf("无效成员 %s", token)
-					continue
-				}
-			} else if pos.start > 0 && !strings.ContainsAny(msg.text[pos.start-1:pos.start], " \t\n") {
-				continue
-			}
-			a, ok := s.Agents[name]
-			if !ok {
-				if !model && (pos.start == 0 || msg.text[pos.start-1] == '\n') {
-					problem = fmt.Errorf("未知成员 %s", token)
-				}
-				continue
-			}
-			if model && !snapshot.AllowsMember(name, a.ID, byID) {
-				problem = fmt.Errorf("成员 %s 不在本轮名单中", token)
-				continue
-			}
-			b = Block{Type: "mention", MemberID: a.ID}
-			if !slices.Contains(targets, name) {
-				targets = append(targets, name)
-			}
-		} else {
-			n, _ := strconv.ParseInt(token[3:len(token)-2], 10, 64)
-			for _, m := range s.History {
-				if m.Seq == n {
-					b = Block{Type: "reference", MessageID: m.ID}
-					break
-				}
-			}
-			if b.Type == "" {
-				problem = fmt.Errorf("引用不存在 %s", token)
-				continue
-			}
-		}
-		add(msg.text[last:pos.start])
-		blocks = append(blocks, b)
-		last = pos.end
-	}
-	add(msg.text[last:])
-	return blocks, targets, problem
-}
-func (s *Session) send(in submission, mid string) (Message, error) {
+func (s *Session) pending() []*messaging.Delivery { return member.Pending(s.Deliveries) }
+func (s *Session) send(in submission, mid string) (messaging.Message, error) {
 	if s.Closed() {
-		return Message{}, errors.New("会话已关闭，请先重开")
+		return messaging.Message{}, errors.New("会话已关闭，请先重开")
 	}
-	text := strings.TrimSpace(in.Text)
-	if text == "" {
-		return Message{}, errors.New("消息为空")
+	out, err := human.Compose(human.Draft{PublishOnly: in.PublishOnly, Text: in.Text, Agent: in.Agent, Artifacts: in.Artifacts}, in.NewTurn, s.DefaultAgent, s.directory(), s.History)
+	if err != nil {
+		return messaging.Message{}, err
 	}
-	// A scheduled send has a fixed recipient. Its text cannot redirect it
-	// or reset the human participation budget.
-	blocks := []Block{{Type: "text", Text: text}}
-	var names []string
-	if in.TriggerID == "" {
-		var err error
-		blocks, names, err = parseMessage(text).resolve(s, nil)
-		if err != nil {
-			return Message{}, err
+	out.Message.ID, out.Message.RequestID, out.Message.Sender = mid, mid, s.HumanID
+	s.ResetApprovals()
+	m, _, _, err := s.commitOutgoing(nil, out)
+	return m, err
+}
+func (s *Session) directory() member.Directory {
+	d := make(member.Directory, len(s.Agents))
+	for name, a := range s.Agents {
+		d[name] = a.ID
+	}
+	return d
+}
+
+// Members who can be addressed, distinct from AI-only configuration targets.
+func (s *Session) participants() member.Directory {
+	d := s.directory()
+	if s.HumanID != "" {
+		d[s.humanName()] = s.HumanID
+	}
+	return d
+}
+func (s *Session) humanName() string {
+	name := "Human"
+	for s.Agents[name].ID != "" {
+		name += "_"
+	}
+	return name
+}
+
+// commitOutgoing is the sole publication boundary for locally authored statements.
+// The caller holds the session transaction. A statement can have no recipients.
+func (s *Session) commitOutgoing(q *Session, out member.Outgoing) (messaging.Message, int, bool, error) {
+	if s.Closed() {
+		return messaging.Message{}, 0, false, errors.New("会话已关闭")
+	}
+	d := s.participants()
+	if out.Message.Sender == "" || d.Name(out.Message.Sender) == "" {
+		return messaging.Message{}, 0, false, errors.New("无效发言身份")
+	}
+	for _, id := range out.Recipients {
+		if id == "" || d.Name(id) == "" {
+			return messaging.Message{}, 0, false, errors.New("未知成员")
 		}
 	}
-	if len(names) == 0 {
-		names = []string{in.Agent}
-		if in.Agent == "" {
-			names[0] = s.DefaultAgent
-		}
+	if out.Group != "" && out.Group == s.ParentID {
+		return s.report(q, out.Message)
 	}
-	for _, name := range names {
-		if _, ok := s.Agents[name]; !ok {
-			return Message{}, errors.New("未知成员")
-		}
+	m := s.Publish(out.Message)
+	if m.Sender != s.HumanID {
+		n, forwarded, err := s.routePlan(q, m, messaging.Approval{MessageID: m.ID, MemberIDs: out.Recipients, Group: out.Group})
+		return m, n, forwarded, err
 	}
-	for _, id := range in.Artifacts {
-		blocks = append(blocks, Block{Type: "artifact", Artifact: id})
+	for _, id := range out.Recipients {
+		s.deliverTo(m, id, out.NewTurn)
 	}
-	if in.TriggerID == "" {
-		s.resetApprovals()
+	return m, 0, false, nil
+}
+
+func (s *Session) deliverTo(m messaging.Message, id string, newTurn bool) *messaging.Delivery {
+	if id == s.HumanID {
+		d, _ := s.Ledger.Deliver(m, id, s.humanName(), newTurn)
+		d.State = "available"
+		return d
 	}
-	m := s.Publish(Message{ID: mid, RequestID: mid, Sender: s.HumanID, Role: "user", Kind: "prompt", Text: text, Content: blocks, TriggerID: in.TriggerID})
-	for i, name := range names {
-		s.deliver(m, execution.Assignment{Agent: name, Primary: i == 0, Kind: "prompt", Artifacts: in.Artifacts}, in.NewTurn)
-	}
-	return m, nil
+	s.deliver(m, s.name(id), newTurn)
+	return s.Delivery(m.ID, id)
 }

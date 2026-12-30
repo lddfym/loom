@@ -3,11 +3,11 @@ package collaboration
 import (
 	"context"
 	"errors"
-
 	"sync"
 
 	"loom/internal/api/execution"
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai/execution"
+	"loom/internal/server/collaboration/session"
 )
 
 // Scheduler serializes work per (session, agent) across all submissions.
@@ -91,9 +91,9 @@ func (s *Scheduler) Stop(id string) {
 	if r := s.runs[id]; r != nil {
 		var cancelled []string
 		err := s.workspace.store.UpdateSession(id, func(p *Session) error {
-			for _, d := range p.inbox() {
+			for _, d := range p.pending() {
 				d.State, d.Reason = "skipped", "manual"
-				if m := p.message(d.MessageID); m != nil {
+				if m := p.Message(d.MessageID); m != nil {
 					cancelled = append(cancelled, m.RequestID)
 				}
 			}
@@ -128,20 +128,29 @@ func (s *Scheduler) DeleteSession(id string) error {
 	return nil
 }
 
-func (s *Scheduler) UpdateSession(id string, v SessionSettings) error {
+func (s *Scheduler) UpdateSession(id string, v session.Settings) error {
+	return s.UpdateWithHandoff(id, v, false)
+}
+func (s *Scheduler) UpdateWithHandoff(id string, v session.Settings, transfer bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	return s.updateSession(id, v, "")
-}
 
-func (s *Scheduler) updateSession(id string, v SessionSettings, source string) error {
-	if r := s.runs[id]; r != nil && (r.Active || len(r.blocked) > 0) && v.Closed() {
-		return errors.New("请先停止当前执行或等待执行结束")
+	if r := s.runs[id]; r != nil && (r.Active || len(r.blocked) > 0) {
+		p, err := s.workspace.GetSession(id)
+		if err != nil {
+			return err
+		}
+		if p.Owner != v.Owner {
+			return ErrBusy
+		}
+		if v.Closed() {
+			return errors.New("请先停止当前执行或等待执行结束")
+		}
 	}
-	return s.workspace.saveSettings(id, v, source)
+	return s.workspace.saveSettings(id, v, transfer)
 }
 
 func (s *Scheduler) execute(ctx context.Context, sess *Session, w *work, j execution.Assignment, plan turnPlan) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/session"
 	"loom/internal/server/config"
 )
 
@@ -130,6 +131,7 @@ func TestParallelDelegationAndReturn(t *testing.T) {
 func TestDispatchFailureAndFIFO(t *testing.T) {
 	p := &fakeProvider{name: "fake", respond: func(_, _ string) string { return "ok" }}
 	h := newHarness(t, p)
+	defer h.eng.Close()
 	h.cfg.Agents[1].Provider = "buildbox"
 	sess := h.newSession(t, p.name)
 	_, err := h.eng.Ask(context.Background(), sess.ID, "@reviewer test\n@main one\n@main two", collaboration.AskOptions{})
@@ -143,6 +145,13 @@ func TestDispatchFailureAndFIFO(t *testing.T) {
 	if _, err = h.eng.Ask(context.Background(), sess.ID, "@main three\n@unknown test", collaboration.AskOptions{}); err == nil || len(p.prompts()) != 1 {
 		t.Fatal("invalid batch partially ran")
 	}
+	if err = h.eng.Send(sess.ID, "main", "@main @unknown check", true); err == nil {
+		t.Fatal("unknown inline target accepted")
+	}
+	if err = h.eng.Send(sess.ID, "main", "email name@example.org and `@unknown`", true); err != nil {
+		t.Fatal(err)
+	}
+	reviewDone(t, h, sess.ID)
 }
 
 func TestRemoteBindingDoesNotInheritLocalModel(t *testing.T) {
@@ -188,7 +197,7 @@ func TestBatchSharesDelegationLimit(t *testing.T) {
 	h := newHarness(t, p)
 	h.cfg.A2A.MaxTurns = 1
 	sess := h.newSession(t, p.name)
-	if err := h.eng.SetPolicy(sess.ID, collaboration.Policy{Limit: 1}); err != nil {
+	if err := h.eng.SetPolicy(sess.ID, session.Policy{Limit: 1}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := h.eng.Ask(context.Background(), sess.ID, "@main left\n@reviewer right", collaboration.AskOptions{})

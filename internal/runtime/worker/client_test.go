@@ -14,7 +14,7 @@ import (
 	"loom/internal/api/resource"
 	"loom/internal/runtime/harness"
 	"loom/internal/runtime/prepare"
-	"loom/internal/server/registry"
+	"loom/internal/server/runtimemanager"
 )
 
 type fake struct {
@@ -63,9 +63,9 @@ func (t *localTurn) Turn(ctx context.Context, r harness.TurnRequest) (*protocol.
 	return &protocol.Result{Text: r.Prompt, Usage: protocol.Usage{InputTokens: 9}}, nil
 }
 
-func pair(t *testing.T) (*registry.Endpoint, *Client, *fake) {
+func pair(t *testing.T) (*runtimemanager.Endpoint, *Client, *fake) {
 	t.Helper()
-	e := registry.New("build", "secret")
+	e := runtimemanager.New("build", "secret")
 	srv := httptest.NewTLSServer(e)
 	t.Cleanup(srv.Close)
 	f := &fake{opened: make(chan harness.OpenOptions, 8), stopped: make(chan struct{})}
@@ -78,7 +78,7 @@ func pair(t *testing.T) (*registry.Endpoint, *Client, *fake) {
 	return e, c, f
 }
 
-func runClient(t *testing.T, e *registry.Endpoint, c *Client) context.Context {
+func runClient(t *testing.T, e *runtimemanager.Endpoint, c *Client) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	done := make(chan error, 1)

@@ -2,11 +2,14 @@ package collaboration
 
 import (
 	"errors"
-	"loom/internal/api/execution"
-	"loom/internal/server/collaboration/execution"
 	"slices"
 	"strings"
 	"time"
+
+	"loom/internal/api/execution"
+
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/ai/execution"
 )
 
 // Live and recovered results use the same transaction. Never acknowledge
@@ -18,11 +21,15 @@ func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) 
 	if loadErr != nil {
 		return 0, "", loadErr
 	}
-	var parsed parsedMessage
-	if out != nil {
-		parsed = parseMessage(out.Text)
+	var final ai.Final
+	target := ""
+	matches := x.Config != nil && x.Config.Interaction == e.interaction.ID()
+	if out != nil && matches {
+		final = e.interaction.Decode(out.Text, slices.Contains(x.Config.Tools, ai.SendPermission))
+		if final.Syntax != nil {
+			target = final.Syntax.Group
+		}
 	}
-	target := parsed.group
 	sent := false
 	err := e.store.UpdatePair(w.session, target, func(p, q *Session) error {
 		for _, old := range p.Executions {
@@ -39,7 +46,7 @@ func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) 
 		retryFresh := x.Resumed && x.Error == protocol.ErrNativeSessionUnavailable.Error() && !x.StopRequested && x.Epoch == p.Agents[x.Agent].Epoch && len(x.Inputs) > 0 && x.Inputs[0].State == "rejected"
 		for index, input := range x.Inputs {
 			for _, mid := range input.MessageIDs {
-				d := p.delivery(mid, x.MemberID)
+				d := p.Delivery(mid, x.MemberID)
 				if input.State == "rejected" && !x.StopRequested && (retryFresh || index > 0) {
 					if retryFresh {
 						added++
@@ -52,17 +59,21 @@ func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) 
 				}
 			}
 		}
-		if p.Agents[x.Agent].Epoch == x.Epoch {
-			if x.State == "completed" && w.thread.NativeID != "" && !needsReview(*x) {
-				clearThread(p, x.Agent)
-				th := w.thread
-				th.UpdatedAt = time.Now().UTC()
-				th.LastSeq = p.LastSeq + 1
-				p.Threads[ThreadKey(x.Agent, th.Provider)] = th
-			} else if x.State != "cancelled" {
-				clearThread(p, x.Agent)
+		// The cursor is the last committed position, including any actual
+		// final publication. A silent finish must not reserve a position.
+		defer func() {
+			if p.Agents[x.Agent].Epoch == x.Epoch {
+				if x.State == "completed" && w.thread.NativeID != "" && !needsReview(*x) {
+					clearThread(p, x.Agent)
+					th := w.thread
+					th.UpdatedAt = time.Now().UTC()
+					th.LastSeq = p.LastSeq
+					p.Threads[ThreadKey(x.Agent, th.Provider)] = th
+				} else if x.State != "cancelled" {
+					clearThread(p, x.Agent)
+				}
 			}
-		}
+		}()
 		if out == nil || x.State != "completed" {
 			return nil
 		}
@@ -70,7 +81,18 @@ func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) 
 			x.Error = "未产生正式回复"
 			return p.replace(*x)
 		}
-		pending, forwarded := e.publishReply(p, q, w, out, parsed, catalog)
+		if !matches {
+			x.Error = "交互策略已改变，无法按原规则发布最终答复"
+			return p.replace(*x)
+		}
+		if final.Text == "" && len(out.Outputs) == 0 {
+			return nil
+		}
+		if !p.currentMember(x) {
+			x.Error = "成员身份或上下文已失效"
+			return p.replace(*x)
+		}
+		pending, forwarded := e.publishReply(p, q, w, out, final, catalog)
 		added += pending
 		sent = forwarded
 		return p.replace(*x)

@@ -9,6 +9,8 @@ import (
 
 	"loom/internal/api/execution"
 	"loom/internal/api/resource"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/messaging"
 	"loom/internal/server/config"
 	"loom/internal/server/knowledge"
 )
@@ -31,26 +33,43 @@ type Engine struct {
 }
 
 type Workspace struct {
-	cfg       *config.Config
-	store     Repository
-	workflows WorkflowSource
-	providers map[string]protocol.Executor
+	selection   ai.ContextSelection
+	interaction ai.Interaction
+	cfg         *config.Config
+	store       Repository
+	workflows   WorkflowSource
+	providers   map[string]protocol.Executor
 }
 
 // New builds an engine.
-func New(ctx context.Context, cfg *config.Config, st Repository, providers map[string]protocol.Executor, wf WorkflowSource) *Engine {
+func New(ctx context.Context, cfg *config.Config, st Repository, providers map[string]protocol.Executor, wf WorkflowSource, selection ai.ContextSelection, interaction ai.Interaction) *Engine {
+	if selection == nil || selection.ID() == "" {
+		panic("collaboration: a context selection policy is required")
+	}
+	if interaction == nil || interaction.ID() == "" {
+		panic("collaboration: an interaction policy is required")
+	}
 	e := &Workspace{
-		cfg:       cfg,
-		store:     st,
-		workflows: wf,
-		providers: providers,
+		selection:   selection,
+		interaction: interaction,
+		cfg:         cfg,
+		store:       st,
+		workflows:   wf,
+		providers:   providers,
 	}
 	return &Engine{Workspace: e, Scheduler: newScheduler(ctx, e)}
 }
 
-func (e *Workspace) Home() string                          { return e.store.Root() }
-func (e *Workspace) Catalog() (Catalog, error)             { return e.store.Catalog() }
-func (e *Workspace) Messages(id string) ([]Message, error) { return e.store.ListMessages(id, 0) }
+func (e *Workspace) SendDescription() string {
+
+	return e.interaction.SendDescription()
+}
+
+func (e *Workspace) Home() string              { return e.store.Root() }
+func (e *Workspace) Catalog() (Catalog, error) { return e.store.Catalog() }
+func (e *Workspace) Messages(id string) ([]messaging.Message, error) {
+	return e.store.ListMessages(id, 0)
+}
 func (e *Workspace) Events(id string) ([]TurnEvent, error) { return e.store.ListEvents(id, 0) }
 
 func (e *Engine) Cancel(id string)      { e.Scheduler.Stop(id) }

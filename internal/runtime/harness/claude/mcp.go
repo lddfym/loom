@@ -16,7 +16,11 @@ func mcpConfig(services map[string]harness.MCPService) (string, map[string]bool)
 	allowed := map[string]bool{}
 	for name, s := range services {
 		if s.URL != "" {
-			servers[name] = map[string]any{"type": "http", "url": s.URL}
+			remote := map[string]any{"type": "http", "url": s.URL}
+			if name == "loom" && slices.Contains(s.Tools, "send_message") {
+				remote["headers"] = map[string]string{"Authorization": "Bearer ${LOOM_MEMBER_GRANT}"}
+			}
+			servers[name] = remote
 		} else {
 			servers[name] = map[string]any{"type": "stdio", "command": s.Command, "args": append([]string{}, s.Args...)}
 		}

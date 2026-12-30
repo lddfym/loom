@@ -17,11 +17,14 @@ import (
 	"time"
 
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/messaging"
+	"loom/internal/server/collaboration/session"
 	"loom/internal/server/knowledge"
 )
 
 // SchemaVersion is bumped whenever meta.json changes shape incompatibly.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // ErrNotFound is returned when a session does not exist.
 var ErrNotFound = errors.New("session not found")
@@ -61,11 +64,11 @@ func (s *Store) CreateSession(in collaboration.SessionSpec) (*collaboration.Sess
 	id := collaboration.NewUUID()
 	now := time.Now().UTC()
 	sess := &collaboration.Session{
-		ParentID:        in.ParentID,
-		SessionSettings: in.SessionSettings,
-		MaxAgents:       in.Limit,
-		ID:              id,
-		Title:           strings.TrimSpace(in.Title),
+		ParentID:  in.ParentID,
+		Settings:  in.Settings,
+		MaxAgents: in.Limit,
+		ID:        id,
+		Title:     strings.TrimSpace(in.Title),
 
 		DefaultAgent: in.DefaultAgent,
 		Workflow:     in.Workflow,
@@ -81,7 +84,7 @@ func (s *Store) CreateSession(in collaboration.SessionSpec) (*collaboration.Sess
 		member.Unavailable = nil
 		sess.Agents[name] = member
 	}
-	sess.Policy = collaboration.DefaultPolicy()
+	sess.Policy = session.DefaultPolicy()
 	normalize(sess)
 	if err := os.MkdirAll(s.sessionDir(sess.ID), 0o755); err != nil {
 		return nil, err
@@ -136,7 +139,7 @@ func normalize(s *collaboration.Session) {
 		s.Threads = map[string]collaboration.Thread{}
 	}
 	if s.Agents == nil {
-		s.Agents = map[string]collaboration.AgentState{}
+		s.Agents = map[string]ai.Binding{}
 	}
 	if s.Schema == 0 {
 		s.Schema = SchemaVersion
@@ -206,7 +209,7 @@ func (s *Store) DeleteSession(id string) error {
 }
 
 // Publish the transcript and its indexes by replacing one session snapshot.
-func (s *Store) AppendMessage(m collaboration.Message) (*collaboration.Message, error) {
+func (s *Store) AppendMessage(m messaging.Message) (*messaging.Message, error) {
 	err := s.UpdateSession(m.SessionID, func(sess *collaboration.Session) error {
 		if m.ID != "" {
 			for _, old := range sess.History {
@@ -221,7 +224,7 @@ func (s *Store) AppendMessage(m collaboration.Message) (*collaboration.Message, 
 	})
 	return &m, err
 }
-func (s *Store) ListMessages(id string, limit int) ([]collaboration.Message, error) {
+func (s *Store) ListMessages(id string, limit int) ([]messaging.Message, error) {
 	sess, err := s.GetSession(id)
 	if err != nil {
 		return nil, err
@@ -234,7 +237,7 @@ func (s *Store) ListMessages(id string, limit int) ([]collaboration.Message, err
 }
 
 // MessagesAfter returns messages with Seq > seq.
-func (s *Store) MessagesAfter(sessionID string, seq int64) ([]collaboration.Message, error) {
+func (s *Store) MessagesAfter(sessionID string, seq int64) ([]messaging.Message, error) {
 	all, err := s.ListMessages(sessionID, 0)
 	if err != nil {
 		return nil, err

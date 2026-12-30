@@ -13,8 +13,11 @@ import (
 	"loom/internal/api/execution"
 	"loom/internal/api/resource"
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/session"
 	"loom/internal/server/config"
 	"loom/internal/server/knowledge"
+	"loom/internal/server/policies/context/recent"
+	"loom/internal/server/policies/interaction/standard"
 	"loom/internal/server/store"
 )
 
@@ -87,7 +90,7 @@ func newHarness(t *testing.T, ps ...*fakeProvider) *fixture {
 		},
 	}
 	wf := knowledge.NewWorkflows(filepath.Join(home, "workflows"))
-	return &fixture{eng: collaboration.New(context.Background(), cfg, st, providers, wf), cfg: cfg, store: st, runners: providers}
+	return &fixture{eng: collaboration.New(context.Background(), cfg, st, providers, wf, recent.Policy{}, standard.Policy{}), cfg: cfg, store: st, runners: providers}
 }
 
 func (h *fixture) newSession(t *testing.T, providerName string) *collaboration.Session {
@@ -323,7 +326,7 @@ func TestAutoLimitRequiresExplicitApproval(t *testing.T) {
 	s := h.newSession(t, p.name)
 	sc := h.eng
 	defer sc.Close()
-	if err := sc.SetPolicy(s.ID, collaboration.Policy{Limit: 1}); err != nil {
+	if err := sc.SetPolicy(s.ID, session.Policy{Limit: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.eng.Ask(context.Background(), s.ID, "start", collaboration.AskOptions{}); err != nil {
@@ -388,7 +391,7 @@ func TestModelInheritanceAfterRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var shown collaboration.Member
+		var shown collaboration.MemberView
 		for _, member := range h.eng.Members(saved, c) {
 			if member.Name == "pay" {
 				shown = member
@@ -424,7 +427,7 @@ func TestModelInheritanceAfterRestart(t *testing.T) {
 	if err := h.eng.SaveCatalog(c); err != nil {
 		t.Fatal(err)
 	}
-	h.eng = collaboration.New(context.Background(), h.cfg, h.store, h.runners, knowledge.NewWorkflows(filepath.Join(h.cfg.Home, "workflows")))
+	h.eng = collaboration.New(context.Background(), h.cfg, h.store, h.runners, knowledge.NewWorkflows(filepath.Join(h.cfg.Home, "workflows")), recent.Policy{}, standard.Policy{})
 	check("new-default", "")
 }
 

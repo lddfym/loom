@@ -7,6 +7,7 @@ import (
 
 	"loom/internal/api/resource"
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/member/ai"
 )
 
 type testRuntime struct {
@@ -37,7 +38,7 @@ func TestRuntimePrimaryChanged(t *testing.T) {
 	if len(p.tasks) != 2 || p.tasks[0].Harness != "review" || p.tasks[1].Harness != "build" || p.tasks[1].ResumeID != "" || !strings.Contains(p.tasks[1].Prompt, "first") {
 		t.Fatal(p.tasks)
 	}
-	if err := h.eng.SaveAgent(s.ID, "main", collaboration.AgentState{Cwd: ".", Provider: p.name, Harness: "review"}, false); err != nil {
+	if err := h.eng.SaveAgent(s.ID, "main", ai.Binding{Cwd: ".", Provider: p.name, Harness: "review"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := ask("unregistered"); err == nil || !strings.Contains(err.Error(), "review") {

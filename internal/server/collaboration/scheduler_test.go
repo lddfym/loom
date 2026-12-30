@@ -1,10 +1,13 @@
 package collaboration_test
 
 import (
-	"loom/internal/server/collaboration"
 	"strings"
 	"testing"
 	"time"
+
+	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/session"
+	"loom/internal/server/collaboration/trigger"
 )
 
 func TestClosingChildrenDoesNotWakeParent(t *testing.T) {
@@ -14,11 +17,11 @@ func TestClosingChildrenDoesNotWakeParent(t *testing.T) {
 	s := h.eng
 	defer s.Close()
 	for i := 0; i < 2; i++ {
-		c, err := h.eng.NewChild(root.ID, collaboration.SessionSettings{}, ".", "")
+		c, err := h.eng.NewChild(root.ID, session.Settings{}, ".", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = s.UpdateSession(c.ID, collaboration.SessionSettings{Status: "closed", Result: "private"}); err != nil {
+		if err = s.UpdateSession(c.ID, session.Settings{Status: "closed", Result: "private"}); err != nil {
 			t.Fatal(err)
 		}
 		if err = s.Restore(); err != nil {
@@ -29,7 +32,7 @@ func TestClosingChildrenDoesNotWakeParent(t *testing.T) {
 		t.Fatal("unexpected automatic wake")
 	}
 	at := time.Now()
-	if err := s.Schedule(root.ID, collaboration.Trigger{Target: root.Agents["main"].ID, Text: "check", Next: at, Every: 30}); err != nil {
+	if err := s.Schedule(root.ID, trigger.Schedule{Target: root.Agents["main"].ID, Text: "check", Next: at, Every: 30}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {

@@ -26,7 +26,7 @@ Loom 提供本地运行的多助手工作台，通过 Web 页面管理会话与�
 
 部署到独立目录时，执行 `./scripts/package.sh`。默认产物为 `dist/loom-<系统>-<架构>.tar.gz`。也可以传入输出目录，例如 `./scripts/package.sh ../loom-review/packages`。解压后按包内的 [README](docs/DEPLOY.md) 启动。部署包包含三个程序、Web 静态资源、Nginx 示例配置和使用说明。
 
-从源码启动需要 Go 1.24+ 和 Nginx。在仓库根目录以普通用户执行以下命令。示例仅开放本机访问，执行端可将 `codex` 换成列表中其他已配置的工具。
+从源码启动需要 Go 1.25+ 和 Nginx。在仓库根目录以普通用户执行以下命令。示例仅开放本机访问，执行端可将 `codex` 换成列表中其他已配置的工具。
 
 ```bash
 go build -o bin/ ./cmd/...

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/session"
 	"loom/internal/server/knowledge"
 )
 
@@ -21,7 +23,7 @@ func TestReviewEvidenceAndReuse(t *testing.T) {
 	if err := e.SaveCatalog(c); err != nil {
 		t.Fatal(err)
 	}
-	task := collaboration.SessionSettings{Business: "pay-A", Conditions: "渠道=甲", Goal: "verify", Status: "active", Owner: "pay"}
+	task := session.Settings{Business: "pay-A", Conditions: "渠道=甲", Goal: "verify", Status: "active", Owner: "pay"}
 	create := func(business, wf string) *collaboration.Session {
 		s, err := e.NewSession(context.Background(), collaboration.NewSessionOptions{Cwd: ".", Agent: "pay", Workflow: wf})
 		if err != nil {
@@ -89,7 +91,7 @@ func TestReviewEvidenceAndReuse(t *testing.T) {
 	if got := ask(different.ID, "verify"); strings.Contains(got, "check receipt") {
 		t.Fatal(got)
 	}
-	if err := e.SaveAgent(different.ID, "second", collaboration.AgentState{Cwd: ".", Profile: "second"}, true); err != nil {
+	if err := e.SaveAgent(different.ID, "second", ai.Binding{Cwd: ".", Profile: "second"}, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := ask(different.ID, "@second verify"); !strings.Contains(got, "4 days") || strings.Contains(got, "check receipt") {
@@ -122,10 +124,10 @@ func TestBudgetAndTemporaryGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := h.newSession(t, p.name)
-	if err := e.SaveAgent(s.ID, "main", collaboration.AgentState{Cwd: ".", Profile: "pay"}, false); err != nil {
+	if err := e.SaveAgent(s.ID, "main", ai.Binding{Cwd: ".", Profile: "pay"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Scheduler.UpdateSession(s.ID, collaboration.SessionSettings{Goal: "goal", Budget: 1, Owner: "main", Status: "active"}); err != nil {
+	if err := e.Scheduler.UpdateSession(s.ID, session.Settings{Goal: "goal", Budget: 1, Owner: "main", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	ask := func(q string) (*collaboration.TurnResult, error) {

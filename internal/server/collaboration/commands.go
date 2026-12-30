@@ -5,10 +5,10 @@ import "context"
 // Engine orders commands against member admission. Session mutations finish
 // before the scheduler is notified, including when one message fans out.
 type submission struct {
+	PublishOnly     bool
 	Artifacts       []string
 	ID, Text, Agent string
 	NewTurn         bool
-	TriggerID       string
 }
 
 func (s *Engine) Start(id, agent, text string, artifacts ...string) error {
@@ -19,6 +19,14 @@ func (s *Engine) Send(id, agent, text string, newTurn bool, files ...string) err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.submit(s.ctx, submission{ID: id, Agent: agent, Text: text, NewTurn: newTurn, Artifacts: files}, false)
+	return err
+}
+
+// Post records a human statement without scheduling any recipient.
+func (s *Engine) Post(id, text string, files ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.submit(s.ctx, submission{ID: id, Text: text, Artifacts: files, PublishOnly: true}, false)
 	return err
 }
 func (s *Engine) submit(ctx context.Context, in submission, sync bool) (*batch, error) {

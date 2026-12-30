@@ -2,148 +2,169 @@ package collaboration
 
 import (
 	"errors"
-	"loom/internal/server/collaboration/execution"
+	"maps"
 	"slices"
-	"strings"
+
+	"loom/internal/server/collaboration/member"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/messaging"
 )
 
-func delegate(m Message, name string) execution.Assignment {
-	var files []string
-	for _, b := range m.Content {
-		if b.Type == "artifact" {
-			files = append(files, b.Artifact)
-		}
-	}
-	return execution.Assignment{Artifacts: files, Agent: name, Kind: "delegate", From: m.Agent, Depth: m.Depth + 1, Links: []execution.Link{{SessionID: m.SessionID, ExecutionID: m.ExecutionID, Relation: "delegate"}}}
-}
-
-// publishReply handles the messaging part of the result transaction. It has
-// no scheduler or network dependencies.
-func (e *Workspace) publishReply(p, q *Session, w *work, out *TurnResult, parsed parsedMessage, catalog Catalog) (int, bool) {
+// Resolve output against the execution snapshot before the shared commit.
+func (e *Workspace) publishReply(p, q *Session, w *work, out *TurnResult, final ai.Final, catalog Catalog) (int, bool) {
 	x := &w.Execution
-	blocks, targets, issue := parsed.resolve(p, x.Config)
-	for _, file := range out.Outputs {
-		blocks = append(blocks, Block{Type: "artifact", Artifact: file})
-	}
-	m := p.Publish(Message{ID: x.ReplyID, Role: "assistant", Kind: "reply", Sender: x.MemberID, Text: out.Text, Content: blocks, ExecutionID: x.ID, RequestID: x.RequestID, Agent: x.Agent, Depth: x.Depth, Provider: x.Config.Provider, Model: x.Config.Model})
-	x.ReplyID = m.ID
-	if issue != nil {
-		x.Error = issue.Error()
-	}
-	if p.Title == "" {
-		if src := p.message(x.MessageID); src != nil {
-			p.Title = deriveTitle(src.Text)
-		}
-	}
-	if issue != nil || !e.cfg.A2A.Enabled || p.Closed() || x.Epoch != p.Agents[x.Agent].Epoch {
-		return 0, false
-	}
-	if parsed.group != "" {
-		return p.route(q, m, Approval{MessageID: m.ID, Group: parsed.group}, x)
-	}
-	var jobs []execution.Assignment
-	if strings.HasPrefix(strings.TrimSpace(out.Text), "@use ") && x.Selection == nil {
-		want, err := parseSelection(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out.Text), "@use ")))
-		if err != nil {
+	text := final.Text
+	m := messaging.Message{Role: "assistant", Kind: "reply", Sender: x.MemberID, Text: text, ExecutionID: x.ID, RequestID: x.RequestID, Agent: x.Agent, Depth: x.Depth, Provider: x.Config.Provider, Model: x.Config.Model}
+	action := member.Outgoing{Message: m, NewTurn: true}
+	hint := e.resolveReply(p, w, final, catalog, &action)
+	if action.Group != "" {
+		if err := checkGroup(p, q, action.Message); err != nil {
 			x.Error = err.Error()
-		} else {
-			j := delegate(m, x.Agent)
-			j.Kind = "use"
-			j.Primary = x.Primary
-			j.Selection = want
-			jobs = append(jobs, j)
-		}
-	} else {
-		for _, cmd := range extractDirectives(out.Text) {
-			if cmd.To != "spawn" && cmd.To != "invite" {
-				continue
-			}
-			profile, rest, ok := cutAddress(cmd.Text)
-			if !ok {
-				continue
-			}
-			name := profile
-			if cmd.To == "spawn" {
-				name, _, ok = cutAddress(rest)
-				if !ok {
-					continue
-				}
-			}
-			if err := e.bind(p, catalog, name, AgentState{Profile: profile, Creator: x.Agent}, true); err != nil {
-				w.routingErr = errors.Join(w.routingErr, err)
-				x.Error = w.routingErr.Error()
-				continue
-			}
-			if !slices.Contains(targets, name) {
-				targets = append(targets, name)
-			}
-		}
-		for _, target := range targets {
-			if target != x.Agent {
-				jobs = append(jobs, delegate(m, target))
-			}
+			action.Group = ""
 		}
 	}
-
-	plan := Approval{MessageID: m.ID}
-	for _, j := range jobs {
-		plan.Jobs = append(plan.Jobs, plannedDelivery{MemberID: p.Agents[j.Agent].ID, Job: j})
+	for _, file := range out.Outputs {
+		action.Message.Content = append(action.Message.Content, messaging.Block{Type: "artifact", Artifact: file})
 	}
-	return p.route(q, m, plan, x)
-}
-
-// A deferred decision retains the entire plan, including capability selection.
-// Approval and direct delivery use identical validation and materialization.
-func (p *Session) route(q *Session, m Message, a Approval, x *execution.Execution) (int, bool) {
-	cost := len(a.Jobs)
-	if a.Group != "" {
-		cost = 1
-	}
-	if cost == 0 {
-		return 0, false
-	}
-	if p.AutoCount+cost > p.Policy.Limit {
-		if a.Group != "" {
-			if err := checkGroup(p, q, m); err != nil {
-				x.Error = err.Error()
-				return 0, false
-			}
-		}
-		a.State = "waiting"
-		p.Approvals = append(p.Approvals, a)
-		return 0, false
-	}
-	pending, err := p.applyPlan(q, m, a)
+	published, count, forwarded, err := p.commitOutgoing(q, action)
 	if err != nil {
 		x.Error = err.Error()
-		return 0, false
 	}
-	return pending, a.Group != ""
+	if published.ID != "" {
+		x.ReplyID = published.ID
+		if hint != nil {
+			p.hint(published.ID, *hint)
+		}
+		if p.Title == "" && published.SessionID == p.ID {
+			if src := p.Message(x.MessageID); src != nil {
+				p.Title = deriveTitle(src.Text)
+			}
+		}
+	}
+	return count, forwarded
 }
 
-func (p *Session) applyPlan(q *Session, m Message, a Approval) (int, error) {
+func (p *Session) routePlan(q *Session, m messaging.Message, a messaging.Approval) (int, bool, error) {
+	// Only new automatic AI deliveries share an approval. A human's
+	// receipt is independent, even on the same statement.
+	if a.Group == "" {
+		var automatic []string
+		for _, id := range a.MemberIDs {
+			if p.Delivery(m.ID, id) != nil {
+				continue
+			}
+			if id == p.HumanID {
+				p.deliverTo(m, id, true)
+			} else if !slices.Contains(automatic, id) {
+				automatic = append(automatic, id)
+			}
+		}
+		if len(automatic) == 0 {
+			return 0, false, nil
+		}
+		a.MemberIDs = automatic
+	}
+	if a.Group != "" {
+		if err := checkGroup(p, q, m); err != nil {
+			return 0, false, err
+		}
+	}
+	if p.DeferIfLimited(a, p.Policy.Limit) {
+		return 0, false, nil
+	}
+	pending, err := p.applyPlan(q, m, a)
+	return pending, err == nil && a.Group != "", err
+}
+
+func (p *Session) applyPlan(q *Session, m messaging.Message, a messaging.Approval) (int, error) {
 	if a.Group != "" {
 		if err := checkGroup(p, q, m); err != nil {
 			return 0, err
 		}
-		forward(p, q, m)
+		deliverToOwner(p, q, m)
 		p.AutoCount++
 		return 0, nil
 	}
 	pending := 0
-	for _, entry := range a.Jobs {
-		if p.name(entry.MemberID) == "" {
+	for _, id := range a.MemberIDs {
+		if p.participants().Name(id) == "" {
 			return 0, errors.New("原收件人已退出")
 		}
 	}
-	for _, entry := range a.Jobs {
-		j := entry.Job
-		j.Agent = p.name(entry.MemberID)
-		p.deliver(m, j, true)
+	for _, id := range a.MemberIDs {
+		d := p.deliverTo(m, id, true)
 		p.AutoCount++
-		if p.delivery(m.ID, entry.MemberID).State == "pending" {
+		if d.State == "pending" {
 			pending++
 		}
 	}
 	return pending, nil
+}
+
+func (e *Workspace) resolveReply(p *Session, w *work, final ai.Final, catalog Catalog, action *member.Outgoing) *ai.InputHint {
+	x := &w.Execution
+	if final.Invalid != nil {
+		x.Error = final.Invalid.Error()
+		action.Message.Content = []messaging.Block{{Type: "text", Text: final.Text}}
+		return nil
+	}
+	if final.Syntax == nil {
+		if final.Text != "" {
+			action.Message.Content = []messaging.Block{{Type: "text", Text: final.Text}}
+		}
+		return nil
+	}
+	directory := p.participants()
+	blocks, targets, err := final.Syntax.Resolve(directory, p.History, x.Config)
+	action.Message.Content = blocks
+	if err != nil {
+		x.Error = err.Error()
+		return nil
+	}
+	if !e.cfg.A2A.Enabled {
+		return nil
+	}
+	if final.Syntax.Group != "" {
+		action.Group = final.Syntax.Group
+		return nil
+	}
+	if final.Selection != "" && x.Selection == nil {
+		want, err := parseSelection(final.Selection)
+		if err != nil {
+			x.Error = err.Error()
+			return nil
+		}
+		action.Recipients = []string{x.MemberID}
+		return &ai.InputHint{Selection: want, Primary: x.Primary}
+	}
+	for _, target := range targets {
+		if target != x.Agent {
+			action.Recipients = append(action.Recipients, directory[target])
+		}
+	}
+	if len(final.Invitations) == 0 {
+		return nil
+	}
+	// Stage the whole invitation batch. A bad grant must leave neither
+	// a new member nor any deliveries from the rejected action.
+	next := *p
+	next.Agents = maps.Clone(p.Agents)
+	next.Threads = maps.Clone(p.Threads)
+	for _, invite := range final.Invitations {
+		if err := e.bind(&next, catalog, invite.Name, ai.Binding{Profile: invite.Profile, Creator: x.Agent}, true); err != nil {
+			w.routingErr = errors.Join(w.routingErr, err)
+			x.Error = w.routingErr.Error()
+			continue
+		}
+		id := next.Agents[invite.Name].ID
+		if !slices.Contains(action.Recipients, id) {
+			action.Recipients = append(action.Recipients, id)
+		}
+	}
+	if w.routingErr != nil {
+		action.Recipients = nil
+		return nil
+	}
+	p.Agents, p.Threads = next.Agents, next.Threads
+	return nil
 }

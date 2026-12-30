@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,11 +18,24 @@ import (
 	"loom/internal/api/storage"
 	"loom/internal/server/collaboration"
 	"loom/internal/server/config"
-	"loom/internal/server/httpapi"
 	"loom/internal/server/knowledge"
-	"loom/internal/server/registry"
+	"loom/internal/server/policies/context/recent"
+	"loom/internal/server/policies/interaction/hybrid"
+	"loom/internal/server/runtimemanager"
 	"loom/internal/server/store"
+	"loom/internal/server/transport/http"
+	"loom/internal/server/transport/mcp"
+	"loom/internal/server/transport/webapi"
 )
+
+func newHandler(ctx context.Context, eng *collaboration.Engine, addr *net.TCPAddr, origin string) (http.Handler, error) {
+	web, err := webapi.NewHandler(ctx, eng, addr, origin)
+	if err != nil {
+		return nil, err
+	}
+	origin = strings.TrimSuffix(origin, "/")
+	return httptransport.Routes(addr.String(), func() string { return origin }, web, mcptransport.New(eng, eng.SendDescription())), nil
+}
 
 func Run(args []string) int {
 	flags := flag.NewFlagSet("loom-server", flag.ContinueOnError)
@@ -40,12 +54,12 @@ func Run(args []string) int {
 		return 2
 	}
 	fail := func(err error) int { fmt.Fprintln(os.Stderr, "loom-server:", err); return 1 }
-	var endpoints registry.Endpoints
+	var endpoints runtimemanager.Endpoints
 	raw, listen := os.Getenv("LOOM_RUNTIME_TOKENS"), os.Getenv("LOOM_RUNTIME_LISTEN")
 	os.Unsetenv("LOOM_RUNTIME_TOKENS")
 	if raw != "" || listen != "" {
 		var err error
-		endpoints, err = registry.Configure(raw)
+		endpoints, err = runtimemanager.Configure(raw)
 		if err != nil {
 			return fail(err)
 		}
@@ -69,7 +83,7 @@ func Run(args []string) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	eng := collaboration.New(ctx, cfg, st, runners, knowledge.NewWorkflows(cfg.Paths.Workflows))
+	eng := collaboration.New(ctx, cfg, st, runners, knowledge.NewWorkflows(cfg.Paths.Workflows), recent.Policy{}, hybrid.Policy{})
 
 	scheduler := eng.Scheduler
 	defer scheduler.Close()
@@ -116,7 +130,7 @@ func Run(args []string) int {
 	}
 	defer ln.Close()
 	addr := ln.Addr().(*net.TCPAddr)
-	handler, err := httpapi.NewHandler(ctx, eng, addr, *origin)
+	handler, err := newHandler(ctx, eng, addr, *origin)
 	if err != nil {
 		return fail(err)
 	}

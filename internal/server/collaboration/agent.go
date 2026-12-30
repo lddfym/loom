@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"loom/internal/api/resource"
+	"loom/internal/server/collaboration/member"
+	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/knowledge"
 )
 
@@ -19,11 +21,8 @@ type Catalog struct {
 	Models resource.Models `json:"models"`
 }
 
-type Experience struct {
-	Conditions string `json:"conditions,omitempty"`
-	Text       string `json:"text"`
-	Source     string `json:"source"`
-}
+type Experience = knowledge.Experience
+type Options = ai.Options
 
 // Agent is a reusable identity. Sessions hold references and local overrides.
 type Agent struct {
@@ -41,27 +40,6 @@ type Agent struct {
 	Spawn       []string              `json:"spawn,omitempty"`
 }
 
-// AgentState is the current engine binding for one agent in one session.
-type AgentState struct {
-	ID          string     `json:"id"`
-	Epoch       int        `json:"context_epoch"`
-	Offline     bool       `json:"offline,omitempty"`
-	Unavailable *time.Time `json:"unavailable,omitempty"`
-
-	Effort        string   `json:"effort,omitempty"`
-	Profile       string   `json:"profile,omitempty"`
-	Creator       string   `json:"creator,omitempty"`
-	InitWorkspace bool     `json:"init_workspace,omitempty"`
-	Cwd           string   `json:"cwd,omitempty"`
-	Harness       string   `json:"harness,omitempty"`
-	Prompt        string   `json:"prompt,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	Skills        []string `json:"skills"`
-	Tools         []string `json:"tools"`
-	Provider      string   `json:"provider,omitempty"`
-	Model         string   `json:"model,omitempty"`
-}
-
 func names(s *Session) []string {
 	out := make([]string, 0, len(s.Agents))
 	for name := range s.Agents {
@@ -71,26 +49,26 @@ func names(s *Session) []string {
 	return out
 }
 
-// Member is the effective binding shown to the user, without private instructions.
-type Member struct {
+// MemberView is the effective binding shown to the user, without private instructions.
+type MemberView struct {
 	Name, Description, Provider, Model string
 	Profile, ConfiguredModel           string
 }
 
 // Members keeps configured order and appends session-only participants.
-func (e *Workspace) Members(s *Session, c Catalog) []Member {
-	var out []Member
-	add := func(name, desc string, state AgentState) {
+func (e *Workspace) Members(s *Session, c Catalog) []MemberView {
+	var out []MemberView
+	add := func(name, desc string, state ai.Binding) {
 		profile := c.Agents[state.Profile]
 		if state.Profile != "" {
 			desc = profile.Description
 		}
 		a := e.resolveDefaults(state, profile)
-		out = append(out, Member{Name: name, Description: desc, Provider: a.Provider, Model: a.Model, Profile: state.Profile, ConfiguredModel: state.Model})
+		out = append(out, MemberView{Name: name, Description: desc, Provider: a.Provider, Model: a.Model, Profile: state.Profile, ConfiguredModel: state.Model})
 	}
 	for _, a := range e.cfg.Agents {
 		if s == nil {
-			add(a.Name, a.Description, AgentState{Provider: a.Provider, Model: a.Model, Profile: a.Profile})
+			add(a.Name, a.Description, ai.Binding{Provider: a.Provider, Model: a.Model, Profile: a.Profile})
 		} else if st, ok := s.Agents[a.Name]; ok {
 			add(a.Name, a.Description, st)
 		}
@@ -143,7 +121,7 @@ func (e *Workspace) SaveCatalog(c Catalog) error {
 		}
 	}
 	for k, r := range c.Agents {
-		if !validAgentToken(k) || k == "use" || k == "spawn" || k == "invite" || k == "session" || e.cfg.HasAgent(k) {
+		if !member.ValidName(k) || k == "use" || k == "spawn" || k == "invite" || k == "session" || e.cfg.HasAgent(k) {
 			return fmt.Errorf("全局助手名 %q 无效或与初始助手重名", k)
 		}
 		for business, exp := range r.Experience {
@@ -156,7 +134,7 @@ func (e *Workspace) SaveCatalog(c Catalog) error {
 				return fmt.Errorf("未知执行机 %q", r.Provider)
 			}
 		}
-		if _, err := permissions(c, AgentState{Profile: k}); err != nil {
+		if _, err := permissions(c, ai.Binding{Profile: k}); err != nil {
 			return err
 		}
 	}
@@ -200,7 +178,7 @@ func (e *Workspace) ConfigureMachines(c Catalog) {
 }
 
 // nil uses profile defaults. An explicit empty list removes all grants.
-func permissions(c Catalog, a AgentState) (Agent, error) {
+func permissions(c Catalog, a ai.Binding) (Agent, error) {
 	r, ok := c.Agents[a.Profile]
 	if a.Profile != "" && !ok {
 		return r, fmt.Errorf("找不到全局助手 %q", a.Profile)
@@ -242,7 +220,7 @@ func subset(grants, requested []string) bool {
 }
 
 // Recheck the entire creation chain on use, including after profile edits.
-func grants(c Catalog, s *Session, a AgentState) (Agent, error) {
+func grants(c Catalog, s *Session, a ai.Binding) (Agent, error) {
 	profile, err := permissions(c, a)
 	if err != nil {
 		return profile, err
@@ -266,7 +244,7 @@ func grants(c Catalog, s *Session, a AgentState) (Agent, error) {
 	return profile, nil
 }
 
-func (e *Engine) SaveAgent(id, name string, a AgentState, create bool) error {
+func (e *Engine) SaveAgent(id, name string, a ai.Binding, create bool) error {
 	e.Scheduler.mu.Lock()
 	defer e.Scheduler.mu.Unlock()
 	a.Creator = ""
@@ -277,15 +255,15 @@ func (e *Engine) SaveAgent(id, name string, a AgentState, create bool) error {
 	return err
 }
 
-func (e *Workspace) saveAgent(id, name string, a AgentState, create bool) error {
+func (e *Workspace) saveAgent(id, name string, a ai.Binding, create bool) error {
 	c, err := e.store.Catalog()
 	if err != nil {
 		return err
 	}
 	return e.store.UpdateSession(id, func(s *Session) error { return e.bind(s, c, name, a, create) })
 }
-func (e *Workspace) bind(s *Session, c Catalog, name string, a AgentState, create bool) error {
-	if !validAgentToken(name) || name == "use" || name == "spawn" || name == "invite" || name == "session" {
+func (e *Workspace) bind(s *Session, c Catalog, name string, a ai.Binding, create bool) error {
+	if !member.ValidName(name) || name == "use" || name == "spawn" || name == "invite" || name == "session" {
 		return errors.New("助手名仅支持字母、数字、短横线和下划线，use、spawn、invite、session 为保留名")
 	}
 	old, exists := s.Agents[name]
@@ -298,6 +276,7 @@ func (e *Workspace) bind(s *Session, c Catalog, name string, a AgentState, creat
 	if create && len(s.Agents) >= s.MaxAgents {
 		return fmt.Errorf("创建 @%s 失败，会话人数已达上限 %d", name, s.MaxAgents)
 	}
+	a.ClearedThrough = old.ClearedThrough
 	a.ID, a.Epoch, a.Offline, a.Unavailable = old.ID, old.Epoch, old.Offline, old.Unavailable
 	if create {
 		a.ID = s.NewMemberID()

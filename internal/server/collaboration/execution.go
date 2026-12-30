@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"loom/internal/api/execution"
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai/execution"
 )
 
 func now() *time.Time { t := time.Now().UTC(); return &t }
@@ -23,6 +23,9 @@ type batch struct {
 }
 
 type work struct {
+	operations map[string]operation
+	grant      string
+	grantCtx   context.Context
 	routingErr error
 	execution.Execution
 	thread      Thread
@@ -58,7 +61,7 @@ func (p *Session) recordOutstanding(x execution.Execution) error {
 func (p *Session) record(x execution.Execution) error {
 	for i, input := range x.Inputs {
 		for _, mid := range input.MessageIDs {
-			d := p.delivery(mid, x.MemberID)
+			d := p.Delivery(mid, x.MemberID)
 			if d == nil {
 				return errors.New("投递不存在")
 			}

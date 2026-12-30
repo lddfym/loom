@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/knowledge"
 )
 
@@ -47,7 +48,7 @@ func TestFiveAgentsShareProfileNotContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := h.eng.SaveAgent(s.ID, "main", collaboration.AgentState{Profile: "lead", Cwd: dir}, false); err != nil {
+	if err := h.eng.SaveAgent(s.ID, "main", ai.Binding{Profile: "lead", Cwd: dir}, false); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -86,7 +87,7 @@ func TestFiveAgentsShareProfileNotContext(t *testing.T) {
 			t.Fatal(o)
 		}
 	}
-	if err := h.eng.SaveAgent(s.ID, "full", collaboration.AgentState{Cwd: ".", Profile: "dev"}, true); err == nil || !strings.Contains(err.Error(), "上限") {
+	if err := h.eng.SaveAgent(s.ID, "full", ai.Binding{Cwd: ".", Profile: "dev"}, true); err == nil || !strings.Contains(err.Error(), "上限") {
 		t.Fatal(err)
 	}
 	a := s.Agents["a"]
@@ -128,7 +129,7 @@ func TestCreationGrantsAndConcurrentLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := h.newSession(t, p.name)
-	if err := h.eng.SaveAgent(s.ID, "main", collaboration.AgentState{Cwd: ".", Profile: "lead"}, false); err != nil {
+	if err := h.eng.SaveAgent(s.ID, "main", ai.Binding{Cwd: ".", Profile: "lead"}, false); err != nil {
 		t.Fatal(err)
 	}
 	_, err := h.eng.Ask(context.Background(), s.ID, "start", collaboration.AskOptions{})
@@ -141,7 +142,7 @@ func TestCreationGrantsAndConcurrentLimit(t *testing.T) {
 	out := make(chan error, 8)
 	for i := 0; i < 8; i++ {
 		go func(i int) {
-			out <- h.eng.SaveAgent(s.ID, fmt.Sprintf("a%d", i), collaboration.AgentState{Cwd: ".", Profile: "dev"}, true)
+			out <- h.eng.SaveAgent(s.ID, fmt.Sprintf("a%d", i), ai.Binding{Cwd: ".", Profile: "dev"}, true)
 		}(i)
 	}
 	count := 0
@@ -174,7 +175,7 @@ func TestToolGrantsAndModelCatalog(t *testing.T) {
 		t.Fatal(models)
 	}
 	sess := h.newSession(t, p.name)
-	if err := h.eng.SaveAgent(sess.ID, "reader", collaboration.AgentState{Cwd: ".", Profile: "reader"}, true); err != nil {
+	if err := h.eng.SaveAgent(sess.ID, "reader", ai.Binding{Cwd: ".", Profile: "reader"}, true); err != nil {
 		t.Fatal(err)
 	}
 	res, err := h.eng.Ask(context.Background(), sess.ID, "@reader read", collaboration.AskOptions{})

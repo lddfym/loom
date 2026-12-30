@@ -67,7 +67,7 @@ function sessionEditor(child){
   const budget=field('budget','自主调用预算（续答次数）',s.budget||0,'number');
   budget.min=s.used||0;budget.max=100;
   info('本会话已用 '+budget.min+' 次。0 表示关闭，技能、工具和模型仍需授权。');
-  let status,result,dir,wf,accept;
+  let status,result,dir,wf,accept,handoff;
   if(child){
     info('沿用成员和执行配置，对话独立。请在目标里写明必要背景，创建后在子会话发起工作。');
     dir=field('childPath','负责人或默认助手的工作目录');
@@ -81,7 +81,13 @@ function sessionEditor(child){
     owner.onchange();
     wf=field('childWorkflow','工作流','default',data.workflows.map(w=>[w,w==='none'?'无工作流':w]));
   }else{
-    status=field('sessionStatus','协作状态',s.status||'active',Object.entries(sessionLabels));
+    handoff=field('handoff','将原负责人任内的收发记录用于新负责人的上下文重建（含项目群往来）','','checkbox');
+    owner.onchange=()=>{
+      handoff.parentElement.hidden=(owner.value||session.default_agent)===(s.owner||session.default_agent);
+      handoff.checked=false;
+    };
+    owner.onchange();
+    status=field('sessionStatus' ,'协作状态',s.status||'active',Object.entries(sessionLabels));
     result=field('result','结果',s.result,'textarea');
     const last=(data.messages||[]).findLast(m=>m.role==='assistant'&&m.kind==='reply'&&!m.text.startsWith('@session '));
     if(last)fields.append(button('使用最近一次回复',()=>{result.value=last.text;}));
@@ -95,7 +101,7 @@ function sessionEditor(child){
   }
   submit(async()=>{
     const settings={business:business.value.trim(),conditions:conditions.value.trim(),budget:Number(budget.value),goal:goal.value,owner:owner.value,acceptance:acceptance.value,status:status?.value,result:result?.value,accepted:accept?.checked};
-    if(!child)return save('session',{id:s.id,settings});
+    if(!child)return save('session',{id:s.id,settings,handoff:handoff.checked});
     $('save').disabled=true;
     try{
       const created=await request('child',{id:session.id,settings,cwd:dir.value.trim(),workflow:wf.value});

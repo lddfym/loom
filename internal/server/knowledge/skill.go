@@ -18,14 +18,3 @@ func (s Skills) Validate() error {
 	}
 	return nil
 }
-
-// Instructions preserves the selection order. Callers validate grants first.
-func (s Skills) Instructions(keys []string) string {
-	var b strings.Builder
-	for _, key := range keys {
-		if body, ok := s[key]; ok {
-			fmt.Fprintf(&b, "\n## Skill %s\n%s", key, body)
-		}
-	}
-	return b.String()
-}

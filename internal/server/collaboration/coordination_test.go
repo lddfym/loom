@@ -2,9 +2,11 @@ package collaboration_test
 
 import (
 	"context"
-	"loom/internal/server/collaboration"
 	"strings"
 	"testing"
+
+	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/session"
 )
 
 func TestOwnerHandoffAndGroupIsolation(t *testing.T) {
@@ -19,11 +21,11 @@ func TestOwnerHandoffAndGroupIsolation(t *testing.T) {
 	sc := h.eng
 	defer sc.Close()
 	parent := h.newSession(t, p.name)
-	child, err := h.eng.NewChild(parent.ID, collaboration.SessionSettings{Owner: "main"}, ".", "")
+	child, err := h.eng.NewChild(parent.ID, session.Settings{Owner: "main"}, ".", "")
 	if err != nil || parent.Agents["main"].ID == child.Agents["main"].ID {
 		t.Fatal(child, err)
 	}
-	v := child.SessionSettings
+	v := child.Settings
 	v.Owner = "reviewer"
 	if err = sc.UpdateSession(child.ID, v); err != nil {
 		t.Fatal(err)
@@ -34,14 +36,14 @@ func TestOwnerHandoffAndGroupIsolation(t *testing.T) {
 	}
 	waitFor(t, func() bool { return !sc.Active(child.ID) })
 	before, _ := h.eng.GetSession(child.ID)
-	if len(before.Deliveries) != 1 || before.Deliveries[0].Agent != "reviewer" || len(before.Executions) != 1 || before.History[0].Sender != "" {
+	if len(before.Deliveries) != 1 || before.Deliveries[0].Agent != "reviewer" || len(before.Executions) != 1 || len(before.History) != 1 || before.History[0].Text != "received" || before.Deliveries[0].Origin != parent.ID {
 		t.Fatal(before)
 	}
 	v.Owner = "main"
 	if err = sc.UpdateSession(child.ID, v); err != nil {
 		t.Fatal(err)
 	}
-	reply += " [[#1]]"
+	reply += " @reviewer [[#1]]"
 	if _, err = h.eng.Ask(context.Background(), parent.ID, "bad", collaboration.AskOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +75,48 @@ func TestGroupDepthLimit(t *testing.T) {
 	p := h.newSession(t, "dev")
 	defer h.eng.Scheduler.Close()
 	for level := 2; level <= 4; level++ {
-		q, err := h.eng.NewChild(p.ID, collaboration.SessionSettings{}, ".", "")
+		q, err := h.eng.NewChild(p.ID, session.Settings{}, ".", "")
 		if (level == 4) != (err != nil) {
 			t.Fatal(level, err)
 		}
 		p = q
+	}
+}
+
+func TestOldTextResultCannotPublishAfterClear(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	p := &fakeProvider{name: "dev", respond: func(q, m string) string { close(started); <-finish; return "STALE" }}
+	h := newHarness(t, p)
+	defer h.eng.Close()
+	s := h.newSession(t, p.name)
+	reviewOK(t, h.eng.Send(s.ID, "main", "run", true))
+	<-started
+	err := h.eng.Participation(s.ID, s.Agents["main"].ID, "clear")
+	close(finish)
+	reviewOK(t, err)
+	reviewDone(t, h, s.ID)
+	s = reviewGet(t, h, s.ID)
+	if len(s.History) != 1 || s.Executions[0].ReplyID != "" || s.Executions[0].Error == "" {
+		t.Fatal(s)
+	}
+}
+
+func TestOptInOwnerHistory(t *testing.T) {
+	for _, transfer := range []bool{true, false} {
+		p := &fakeProvider{name: "dev", respond: func(q, m string) string { return "ok" }}
+		h := newHarness(t, p)
+		s := h.newSession(t, p.name)
+		reviewOK(t, h.eng.Post(s.ID, "reference body"))
+		_, err := h.eng.Ask(t.Context(), s.ID, "old task [[#1]]", collaboration.AskOptions{})
+		reviewOK(t, err)
+		v := s.Settings
+		v.Owner = "reviewer"
+		reviewOK(t, h.eng.UpdateWithHandoff(s.ID, v, transfer))
+		_, err = h.eng.Ask(t.Context(), s.ID, "new task", collaboration.AskOptions{Agent: "reviewer"})
+		reviewOK(t, err)
+		if prompt := p.prompts()[1]; strings.Contains(prompt, "old task") != transfer || strings.Contains(prompt, "reference body") != transfer {
+			t.Fatal(prompt)
+		}
+		h.eng.Close()
 	}
 }

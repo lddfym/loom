@@ -1,7 +1,6 @@
 package knowledge
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -16,9 +15,6 @@ func TestResourcesResolveByReference(t *testing.T) {
 	}
 	if err := r.Check([]string{"rule"}, []string{"退款"}, []string{"orders.find"}); err != nil {
 		t.Fatal(err)
-	}
-	if text := r.Skills.Instructions([]string{"退款"}); !strings.Contains(text, "check receipt") || strings.Contains(text, "private") {
-		t.Fatal(text)
 	}
 	for _, ref := range []string{"orders", "orders.", "orders.find.all", "unknown.read"} {
 		if r.Check(nil, nil, []string{ref}) == nil {

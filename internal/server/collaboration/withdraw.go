@@ -2,51 +2,30 @@ package collaboration
 
 import (
 	"errors"
-	"slices"
+
 	"time"
 )
 
 func (s *Engine) Withdraw(id, mid string) error {
 	return s.change(id, func(p *Session) error {
-		if p.message(mid) == nil || p.Closed() {
+		if p.Message(mid) == nil || p.Closed() {
 			return errors.New("消息不存在或已关闭")
 		}
-		remove := map[string]bool{mid: true}
-		// References can only point to earlier positions, so one forward pass suffices.
-		for _, m := range p.History {
-			for _, b := range m.Content {
-				if b.Type == "reference" && remove[b.MessageID] {
-					remove[m.ID] = true
-				}
-			}
-			if remove[m.ID] && m.Sender != p.HumanID {
-				return errors.New("消息已被其他成员引用或不属于本人")
-			}
-		}
+		protected := map[string]bool{}
 		for _, x := range p.Executions {
 			for _, input := range x.Inputs {
 				for _, id := range input.BackgroundIDs {
-					if remove[id] {
-						return errors.New("该消息已经作为背景提交，无法撤回")
-					}
+					protected[id] = true
 				}
 			}
 		}
-		for _, d := range p.Deliveries {
-			if remove[d.MessageID] && d.Attempt != "" {
-				return errors.New("消息或其引用已提交，无法撤回")
-			}
-		}
-		p.History = slices.DeleteFunc(p.History, func(m Message) bool { return remove[m.ID] })
-		p.Deliveries = slices.DeleteFunc(p.Deliveries, func(d Delivery) bool { return remove[d.MessageID] })
-		p.Approvals = slices.DeleteFunc(p.Approvals, func(a Approval) bool { return remove[a.MessageID] })
-		return nil
+		return p.Ledger.Withdraw(mid, p.HumanID, protected)
 	})
 }
 
 func (s *Engine) DeliveryAction(id, mid, member, action string, risk bool) error {
 	return s.change(id, func(p *Session) error {
-		d := p.delivery(mid, member)
+		d := p.Delivery(mid, member)
 		if d == nil || p.Closed() {
 			return errors.New("收件不存在或会话已关闭")
 		}
@@ -77,7 +56,7 @@ func (s *Engine) DeliveryAction(id, mid, member, action string, risk bool) error
 			}
 			p.LastOrder++
 			d.Position = p.LastOrder
-			p.resetIdle()
+			p.Triggers.ResetIdle()
 			d.NewTurn = true
 			d.State = "pending"
 			d.Reason = ""
@@ -105,6 +84,11 @@ func (s *Engine) Decide(id, mid string, allow bool) error {
 	group := ""
 	for _, a := range current.Approvals {
 		if a.MessageID == mid {
+			// Repeating a committed decision is a read. Never reset the
+			// counter, redeliver, or wake another member a second time.
+			if (allow && a.State == "approved") || (!allow && a.State == "cancelled") {
+				return nil
+			}
 			group = a.Group
 		}
 	}
@@ -117,7 +101,7 @@ func (s *Engine) Decide(id, mid string, allow bool) error {
 				p.Approvals[i].State = "cancelled"
 				return nil
 			}
-			m := p.message(mid)
+			m := p.Message(mid)
 			if m == nil {
 				return errors.New("原消息已不存在")
 			}

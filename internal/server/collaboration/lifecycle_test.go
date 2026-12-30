@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/session"
 	"loom/internal/server/knowledge"
 )
 
@@ -24,7 +26,7 @@ func TestSessionSettingsAndDelivery(t *testing.T) {
 		return r
 	}
 	a := ask(s.ID, "PARENT-ONLY")
-	task := collaboration.SessionSettings{Goal: "report", Status: "active", Owner: "nobody"}
+	task := session.Settings{Goal: "report", Status: "active", Owner: "nobody"}
 	if e.Scheduler.UpdateSession(s.ID, task) == nil {
 		t.Fatal("unknown owner")
 	}
@@ -36,7 +38,7 @@ func TestSessionSettingsAndDelivery(t *testing.T) {
 	if a.RequestID == b.RequestID || a.NativeID != b.NativeID || !strings.Contains(p.prompts()[1], "report") {
 		t.Fatal(a, b)
 	}
-	child, err := e.NewChild(s.ID, collaboration.SessionSettings{Goal: "review", Owner: "reviewer", Acceptance: "specific criteria"}, "child", "review")
+	child, err := e.NewChild(s.ID, session.Settings{Goal: "review", Owner: "reviewer", Acceptance: "specific criteria"}, "child", "review")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +57,12 @@ func TestSessionSettingsAndDelivery(t *testing.T) {
 	}
 	child.Accepted = true
 	child.Status = "closed"
-	if e.Scheduler.UpdateSession(child.ID, child.SessionSettings) == nil {
+	if e.Scheduler.UpdateSession(child.ID, child.Settings) == nil {
 		t.Fatal("missing result")
 	}
 	child.Result = "delivery-42"
 	for i := 0; i < 2; i++ {
-		if err := e.Scheduler.UpdateSession(child.ID, child.SessionSettings); err != nil {
+		if err := e.Scheduler.UpdateSession(child.ID, child.Settings); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -96,7 +98,7 @@ func TestGlobalIdentityAndKnowledge(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := h.newSession(t, p.name)
-	if err := e.SaveAgent(second.ID, "pay", collaboration.AgentState{Cwd: ".", Profile: "pay"}, true); err != nil {
+	if err := e.SaveAgent(second.ID, "pay", ai.Binding{Cwd: ".", Profile: "pay"}, true); err != nil {
 		t.Fatal(err)
 	}
 	ask := func(id, q string) *collaboration.TurnResult {

@@ -3,10 +3,14 @@ package collaboration
 import (
 	"context"
 	"errors"
-	"loom/internal/api/execution"
-	"loom/internal/server/collaboration/execution"
 	"slices"
 	"time"
+
+	"loom/internal/api/execution"
+	"loom/internal/server/collaboration/member"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/ai/execution"
+	"loom/internal/server/collaboration/messaging"
 )
 
 func (s *Scheduler) run(id string) *Run {
@@ -27,19 +31,12 @@ func (s *Scheduler) pump(id string) {
 		return
 	}
 	r := s.run(id)
-	queues := map[string][]*Delivery{}
-	var order []string
-	for _, d := range p.inbox() {
-		if len(queues[d.Agent]) == 0 {
-			order = append(order, d.Agent)
-		}
-		queues[d.Agent] = append(queues[d.Agent], d)
-	}
+	order, queues := member.Inboxes(p.pending())
 	for k, w := range s.waiting {
 		if w.session != id {
 			continue
 		}
-		q := queues[w.Agent]
+		q := queues[w.MemberID]
 		if len(q) == 0 || q[0].MessageID != w.MessageID {
 			s.release(w)
 			delete(s.waiting, k)
@@ -51,9 +48,14 @@ func (s *Scheduler) pump(id string) {
 		}
 	}
 	r.Active = len(queues) > 0 || len(r.items) > 0
-	for _, name := range order {
-		a := p.Agents[name]
-		q := queues[name]
+	for _, memberID := range order {
+		q := queues[memberID]
+		name := q[0].Agent
+		a, ok := p.Agents[name]
+		if !ok || a.ID != memberID {
+			r.Error = "收件人与当前成员身份不符"
+			continue
+		}
 		d := q[0]
 		if r.blocked[name] != "" || a.Offline || p.timedOut(a, time.Now()) || p.Closed() {
 			continue
@@ -63,34 +65,28 @@ func (s *Scheduler) pump(id string) {
 			continue
 		}
 		mid := d.MessageID
-		m := p.message(mid)
+		ledger, err := s.workspace.inputLedger(p, d)
+		if err != nil {
+			r.Error = err.Error()
+			continue
+		}
+		m := ledger.Message(mid)
 		if m == nil {
 			r.Error = "收件缺少原文"
 			continue
 		}
 		b := s.batches[m.RequestID]
+		if d.Origin != "" {
+			b = nil
+		}
 		if b == nil {
 			b = &batch{ctx: s.ctx, count: 1, done: make(chan struct{})}
 		}
-		ids := []string{mid}
-		if !b.sync && d.Job.Selection == nil {
-			for _, next := range q[1:] {
-				if next.NewTurn || len(next.Job.Artifacts) > 0 || next.Job.Selection != nil || s.batches[p.message(next.MessageID).RequestID] != nil {
-					break
-				}
-				ids = append(ids, next.MessageID)
-			}
-		}
-		j, background, err := jobFor(p, d, ids)
-		w := &work{batch: b, session: id, reservation: mid + "/" + d.MemberID, Execution: execution.Execution{MemberID: d.MemberID, Epoch: a.Epoch, MessageID: mid, RequestID: m.RequestID, CreatedAt: &d.Created, Assignment: j, State: "pending"}}
+		w := &work{batch: b, session: id, reservation: mid + "/" + d.MemberID, Execution: execution.Execution{MemberID: d.MemberID, Epoch: a.Epoch, MessageID: mid, RequestID: m.RequestID, CreatedAt: &d.Created, Assignment: execution.Assignment{Agent: name}, State: "pending"}}
 		if old := s.waiting[w.reservation]; old != nil {
 			w.pool = old.pool
 		}
-		var plan turnPlan
-		var wait string
-		if err == nil {
-			plan, wait, err = s.prepareTurn(p, w)
-		}
+		plan, wait, err := s.prepareTurn(p, w, ledger, q)
 		if wait != "" {
 			w.Error = wait
 			r.Agents[name] = w.progress()
@@ -99,9 +95,9 @@ func (s *Scheduler) pump(id string) {
 		}
 		delete(s.waiting, w.reservation)
 		if err != nil {
-			if b.sync || d.Job.Selection != nil {
+			if b.sync || p.InputHints[d.MessageID].Selection != nil {
 				_ = s.workspace.store.UpdateSession(id, func(v *Session) error {
-					del := v.delivery(d.MessageID, d.MemberID)
+					del := v.Delivery(d.MessageID, d.MemberID)
 					del.State = "rejected"
 					del.Reason = err.Error()
 					return nil
@@ -117,17 +113,14 @@ func (s *Scheduler) pump(id string) {
 		}
 		t := plan.task
 		w.ID = NewUUID()
-		w.ReplyID = NewUUID()
 		w.Resumed = t.ResumeID != ""
 		w.Evidence = plan.evidence
-		members := make(map[string]string, len(p.Agents))
-		for name, agent := range p.Agents {
-			members[name] = agent.ID
-		}
-		w.Config = &execution.Snapshot{Members: members, Groups: plan.groups, InitWorkspace: t.InitWorkspace, Provider: plan.thread.Provider, Harness: t.Harness, Model: t.Model, Effort: t.Effort, Cwd: t.Cwd, Workflow: p.Workflow, Tools: t.Tools}
+		w.Config = &execution.Snapshot{Members: p.participants(), Groups: plan.groups, InitWorkspace: t.InitWorkspace, Provider: plan.thread.Provider, Harness: t.Harness, Model: t.Model, Effort: t.Effort, Cwd: t.Cwd, Workflow: p.Workflow, Tools: t.Tools}
+		w.Config.ContextSelection = s.workspace.selection.ID()
+		w.Config.Interaction = s.workspace.interaction.ID()
+		w.Lookup = ""
 		w.State = "submitted"
 		w.SubmittedAt = now()
-		w.Inputs = []execution.Input{{MessageIDs: ids, BackgroundIDs: background, State: "submitted"}}
 		if err = s.save(w); err != nil {
 			s.release(w)
 			r.Error = err.Error()
@@ -145,8 +138,8 @@ func (s *Scheduler) pump(id string) {
 	}
 }
 
-func (s *Scheduler) appendInput(p *Session, w *work, d *Delivery) {
-	if !w.canSteer || w.StopRequested || d.NewTurn || len(d.Job.Artifacts) > 0 || w.Epoch != p.Agents[w.Agent].Epoch || w.Inputs[len(w.Inputs)-1].State != "delivered" && w.AppendIndex > 0 {
+func (s *Scheduler) appendInput(p *Session, w *work, d *messaging.Delivery) {
+	if !w.canSteer || !ai.CanAppend(w.Execution, p.Agents[w.Agent].Epoch, d, p.Message(d.MessageID), p.InputHints[d.MessageID]) {
 		return
 	}
 	// Never append to a native session whose tool grants have changed.
@@ -155,14 +148,14 @@ func (s *Scheduler) appendInput(p *Session, w *work, d *Delivery) {
 		return
 	}
 	profile, err := grants(c, p, p.Agents[d.Agent])
-	if err != nil || !slices.Equal(profile.Tools, w.Config.Tools) || w.Selection != nil {
+	if err != nil || !slices.Equal(profile.Tools, w.Config.Tools) {
 		return
 	}
-	data, err := selectContext(p, []string{d.MessageID}, false)
+	data, err := ai.SelectContext(&p.Ledger, []string{d.MessageID}, ai.Background{})
 	if err != nil || len(data.References) > 0 {
 		return
 	}
-	text := buildInput(data)
+	text := s.workspace.interaction.Render(data)
 	if len(text) > 16384 {
 		return
 	}
@@ -186,7 +179,9 @@ func (s *Scheduler) complete(b *batch, request string, out *TurnResult, err erro
 	b.err = errors.Join(b.err, err)
 	b.count--
 	if b.count == 0 {
-		delete(s.batches, request)
+		if s.batches[request] == b {
+			delete(s.batches, request)
+		}
 		if b.primary != nil {
 			b.primary.Delegated = b.replies
 		}
@@ -276,4 +271,11 @@ func (s *Scheduler) restoreCapacity(sessions []*Session) {
 			s.recovered[x.ID] = pool
 		}
 	}
+}
+
+func (p *Session) hint(id string, h ai.InputHint) {
+	if p.InputHints == nil {
+		p.InputHints = map[string]ai.InputHint{}
+	}
+	p.InputHints[id] = h
 }

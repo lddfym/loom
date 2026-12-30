@@ -2,14 +2,17 @@ package collaboration
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"loom/internal/api/execution"
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/ai/execution"
 )
 
 type AskOptions struct{ Agent string }
@@ -63,6 +66,13 @@ func (sc *Scheduler) runTurn(ctx context.Context, s *Session, w *work, j executi
 	e, id := sc.workspace, w.RequestID
 	th, task := plan.thread, plan.task
 	task.ID = w.ID
+	if slices.Contains(task.Tools, ai.SendPermission) {
+		sc.mu.Lock()
+		w.grant, w.grantCtx = rand.Text(), ctx
+		task.MemberGrant = w.grant
+		sc.mu.Unlock()
+		defer func() { sc.mu.Lock(); w.grant = ""; sc.mu.Unlock() }()
+	}
 	task.Artifacts = j.Artifacts
 	meta := map[string]any{"source": "loom", "version": 2}
 	next, _ := json.Marshal(meta)

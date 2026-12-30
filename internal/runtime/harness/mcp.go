@@ -38,7 +38,19 @@ func (o OpenOptions) Services(spec Spec) (map[string]MCPService, error) {
 		}
 		spec.MCP[p.Name] = MCPService{Command: path, Args: []string{p.Argument}, Tools: []string{"publish_file"}}
 	}
-	return ResolveMCP(spec, o.Tools)
+	services, err := ResolveMCP(spec, o.Tools)
+	if err != nil {
+		return nil, err
+	}
+	svc := services["loom"]
+	if slices.Contains(o.Tools, "loom.send_message") {
+		if o.MemberGrant == "" || svc.URL == "" || len(svc.Tools) != 1 {
+			return nil, fmt.Errorf("loom.send_message requires a dedicated HTTP service and an active grant")
+		}
+	} else if o.MemberGrant != "" {
+		return nil, fmt.Errorf("unexpected member grant")
+	}
+	return services, nil
 }
 
 // ResolveMCP builds a fresh tool list even when sharing a service.

@@ -24,6 +24,7 @@ type Runner interface {
 
 // OpenOptions is the immutable configuration of one conversation.
 type OpenOptions struct {
+	MemberGrant    string
 	Publisher      *protocol.Publisher
 	Effort         string
 	Tools          []string // Approved service.tool names only.

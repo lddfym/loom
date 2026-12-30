@@ -7,26 +7,30 @@ import (
 	"strings"
 	"time"
 
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/ai/execution"
+	"loom/internal/server/collaboration/messaging"
+	"loom/internal/server/collaboration/session"
+	"loom/internal/server/collaboration/trigger"
 )
 
 // Session is one continuous conversation. All agents and all providers that
 // take part in it share one transcript; their native CLI threads are views
 // over that transcript, tracked in Threads.
 type Session struct {
-	History    []Message  `json:"history,omitempty"`
-	Deliveries []Delivery `json:"deliveries,omitempty"`
-	LastOrder  int64      `json:"last_order"`
-	HumanID    string     `json:"human_id"`
-	Approvals  []Approval `json:"approvals,omitempty"`
-	AutoCount  int        `json:"auto_count"`
-	Policy     Policy     `json:"policy"`
-	Triggers   []Trigger  `json:"triggers,omitempty"`
+	messaging.Ledger
+	OwnerSince   int                     `json:"owner_since,omitempty"`
+	Handoff      map[string]bool         `json:"handoff,omitempty"`
+	ProjectPosts []ProjectPost           `json:"project_posts,omitempty"`
+	HumanID      string                  `json:"human_id"`
+	InputHints   map[string]ai.InputHint `json:"input_hints,omitempty"`
+	Policy       session.Policy          `json:"policy"`
+	Triggers     trigger.Schedules       `json:"triggers,omitempty"`
 
 	Executions []execution.Execution `json:"executions,omitempty"`
 	Used       int                   `json:"used,omitempty"`
 	ParentID   string                `json:"parent_id,omitempty"`
-	SessionSettings
+	session.Settings
 	Schema    int      `json:"schema"`
 	MaxAgents int      `json:"max_agents"`
 	Tags      []string `json:"tags,omitempty"`
@@ -37,14 +41,11 @@ type Session struct {
 	DefaultAgent string `json:"default_agent"`
 	Workflow     string `json:"workflow,omitempty"`
 
-	// LastSeq is the highest message sequence written to the transcript.
-	LastSeq int64 `json:"last_seq"`
-
 	// Threads maps "agent|provider" to that pair's native CLI thread.
 	Threads map[string]Thread `json:"threads,omitempty"`
 	// Agents maps an agent name to the provider/model it currently speaks
 	// through. A session may switch provider or model at any time.
-	Agents map[string]AgentState `json:"agents,omitempty"`
+	Agents map[string]ai.Binding `json:"agents,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -68,9 +69,9 @@ func (e *Workspace) NewSession(_ context.Context, opts NewSessionOptions) (*Sess
 	if agentName == "" {
 		agentName = e.cfg.DefaultAgent
 	}
-	members := make(map[string]AgentState)
+	members := make(map[string]ai.Binding)
 	for _, a := range e.cfg.Agents {
-		members[a.Name] = AgentState{Provider: a.Provider, Model: a.Model, Profile: a.Profile}
+		members[a.Name] = ai.Binding{Provider: a.Provider, Model: a.Model, Profile: a.Profile}
 	}
 	member, ok := members[agentName]
 	if !ok {
@@ -231,21 +232,24 @@ func (e *Workspace) SetDefaultAgent(id, name string) error {
 		if _, ok := s.Agents[name]; !ok {
 			return fmt.Errorf("unknown agent %q", name)
 		}
+		if s.Owner == "" && s.DefaultAgent != name {
+			s.Owner = s.DefaultAgent
+		}
 		s.DefaultAgent = name
 		return nil
 	})
 }
 
 // Resolve profile defaults for this request without freezing them in the session.
-func (e *Workspace) agentState(sess *Session, agentName string) (string, AgentState, error) {
+func (e *Workspace) agentState(sess *Session, agentName string) (string, ai.Binding, error) {
 	c, err := e.store.Catalog()
 	if err != nil {
-		return "", AgentState{}, err
+		return "", ai.Binding{}, err
 	}
 	return e.resolveAgent(sess, agentName, c)
 }
 
-func (e *Workspace) resolveAgent(sess *Session, agentName string, c Catalog) (string, AgentState, error) {
+func (e *Workspace) resolveAgent(sess *Session, agentName string, c Catalog) (string, ai.Binding, error) {
 	name := agentName
 	if name == "" {
 		name = sess.DefaultAgent
@@ -255,7 +259,7 @@ func (e *Workspace) resolveAgent(sess *Session, agentName string, c Catalog) (st
 	}
 	st, ok := sess.Agents[name]
 	if !ok {
-		return "", AgentState{}, fmt.Errorf("unknown agent %q", name)
+		return "", ai.Binding{}, fmt.Errorf("unknown agent %q", name)
 	}
 	profile, exists := c.Agents[st.Profile]
 	if st.Profile != "" && !exists {
@@ -264,7 +268,7 @@ func (e *Workspace) resolveAgent(sess *Session, agentName string, c Catalog) (st
 	return name, e.resolveDefaults(st, profile), nil
 }
 
-func (e *Workspace) resolveDefaults(a AgentState, profile Agent) AgentState {
+func (e *Workspace) resolveDefaults(a ai.Binding, profile Agent) ai.Binding {
 	a.Provider = cmp.Or(a.Provider, profile.Provider, e.cfg.DefaultProvider)
 	if profile.Provider == "" || profile.Provider == a.Provider {
 		if a.Model == "" || a.Model == profile.Model {

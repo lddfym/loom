@@ -34,6 +34,9 @@ func (p *rpc) threadConfig(ctx context.Context, cwd string, services map[string]
 		service := object{"enabled_tools": s.Tools, "required": true}
 		if s.URL != "" {
 			service["url"] = s.URL
+			if name == "loom" && slices.Contains(s.Tools, "send_message") {
+				service["bearer_token_env_var"] = "LOOM_MEMBER_GRANT"
+			}
 		} else {
 			service["command"] = s.Command
 			if len(s.Args) > 0 {

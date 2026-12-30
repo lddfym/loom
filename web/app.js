@@ -63,6 +63,18 @@ function avatar(name) {
   const index=data.agents.findIndex(a=>a.Name===name);
   return node('span','avatar '+(index<0?'me':index%2?'alt':''),name.slice(0,1).toUpperCase());
 }
+function displayContent(m){
+  if(!m.content?.length)return m.text;
+  const names=new Map(Object.entries(data.session?.agents||{}).map(([name,a])=>[a.id,name]));
+  names.set(data.session?.human_id,'我');
+  const sequence=new Map((data.messages||[]).map(v=>[v.id,v.seq]));
+  return m.content.map(b=>{
+    if(b.type==='mention')return '@'+(names.get(b.member_id)||'已离群成员')+(m.kind==='send'?' ':'');
+    if(b.type==='reference')return '[[#'+(sequence.get(b.message_id)??'?')+']]';
+    if(b.type==='group')return '@团队 '+b.session_id.slice(0,8)+' ';
+    return b.text||'';
+  }).join('')||m.text;
+}
 function message(m,live=false) {
   const user=m.role==='user', author=m.role==='system'?'Loom → '+m.agent:m.from||(user?'我':m.agent);
   const article=node('article',user&&!m.from?'user':'');
@@ -70,7 +82,7 @@ function message(m,live=false) {
   by.append(avatar(author),node('span','',author+(user&&m.agent?' → '+m.agent:'')));
   const stamp=live?'回答中':new Date(m.ts).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
   by.append(node('small','',[m.provider,m.model,stamp].filter(Boolean).join(' · ')));
-  article.append(by,node('div','body',m.text));
+  article.append(by,node('div','body',displayContent(m)));
   if(m.evidence?.length){
     const list=node('details','detail');
     list.append(node('summary','','本轮依据 · '+m.evidence.length));
@@ -185,7 +197,7 @@ async function executionDetail(x){
     }
   }
   const reply=byID.get(x.ReplyID);
-  if(reply)detail('执行结果 · #'+reply.seq,reply.text);
+  if(reply)detail('执行结果 · #'+reply.seq,displayContent(reply));
   if(x.Pending)detail(['preparing','queued','running'].includes(x.State)?'追加待送达':'追加未确认送达',x.Pending);
   if(x.Error)detail('执行说明',x.Error);
   const events=node('div','');fields.append(events);
@@ -205,11 +217,11 @@ function transcript(records,executions,agent){
   }
   for(const d of s?.deliveries||[])collect(deliveries,d.message_id,d);
   for(const x of executions)collect(attempts,x.MessageID,x);
-  const labels={pending:'待消费',submitted:'已提交',delivered:'已送达',unknown:'交付待核对',rejected:'未接受',skipped:'已跳过',failed:'执行失败',completed:'完成'};
+  const labels={available:'已进入收件箱',pending:'待消费',submitted:'已提交',delivered:'已送达',unknown:'交付待核对',rejected:'未接受',skipped:'已跳过',failed:'执行失败',completed:'完成'};
   const output=[];
   for(const m of records){
     const ds=deliveries.get(m.id)||[];
-    if(agent&&m.agent!==agent&&m.from!==agent&&!ds.some(d=>d.agent===agent))continue;
+    if(agent===':human'?!ds.some(d=>d.member_id===s.human_id):agent&&m.agent!==agent&&m.from!==agent&&!ds.some(d=>d.agent===agent))continue;
     const xs=attempts.get(m.id)||[];
     const item=message({...m,agent:m.role==='user'?ds.map(d=>d.agent).join('、')||m.agent:m.agent,evidence:m.evidence||xs[0]?.Evidence});
     const ref=button('#'+m.seq,()=>{
@@ -222,7 +234,7 @@ function transcript(records,executions,agent){
       item.append(button('撤回消息',()=>change('withdraw',{messageID:m.id})));
     }
     for(const d of ds){
-      if(agent&&d.agent!==agent)continue;
+      if(agent===':human'?d.member_id!==s.human_id:agent&&d.agent!==agent)continue;
       const target={messageID:m.id,memberID:d.member_id};
       const reason=d.reason==='offline'?'成员离线':d.reason==='manual'?'手动跳过':d.reason;
       const row=node('div','receipt',['@'+d.agent,labels[d.state]||d.state,reason].filter(Boolean).join(' · '));
@@ -239,7 +251,7 @@ function transcript(records,executions,agent){
     }
     const approval=s.approvals?.find(a=>a.message_id===m.id);
     if(approval?.state==='waiting'){
-      const names=Object.entries(s.agents).filter(([,a])=>approval.jobs?.some(j=>j.member_id===a.id)).map(([k])=>'@'+k);
+      const names=Object.entries(s.agents).filter(([,a])=>approval.member_ids?.includes(a.id)).map(([k])=>'@'+k);
       item.append(node('small','','已达到自主协作上限 · '+(approval.group||names.join('、'))+' '),
       button('放行',()=>change('approve',{messageID:m.id})),button('拒绝',()=>change('decline',{messageID:m.id})));
     }
@@ -251,14 +263,14 @@ function transcript(records,executions,agent){
 
 function deliveryOptions(){
   const el=$('delivery');
-  if(!el.options.length)options(el,[['','连续消息'],['new','独立消息']],'');
+  if(!el.options.length)options(el,[['','连续消息'],['new','独立消息'],['post','仅发表，不投递']],'');
   el.hidden=false;
 }
 function renderMembers(agent){
   const s=data.session, run=data.run;
   const agents=s?data.agents:data.agents.map(a=>a.Name===agent?{...a,Provider:$('provider').value}:a);
   const dirs=directoryViews(s,agents);
-  const selected=$('trace').value||agent;
+  const selected=$('trace').value===':human'?agent:($('trace').value||agent);
   renderDirectoryHeader(selected,dirs.get(selected));
   $('count').textContent=data.agents.length;
   $('members').replaceChildren(...agents.map(a=>{
@@ -304,7 +316,7 @@ function render(reset,draft) {
   $('title').textContent=s?.title||'新会话';
   const trace=$('trace');
   trace.hidden=!s;
-  if(reset)options(trace,[['','全部轨迹'],...data.agents.map(a=>[a.Name,'@'+a.Name])],trace.value);
+  if(reset)options(trace,[['','全部轨迹'],[':human','我的收件箱'],...data.agents.map(a=>[a.Name,'@'+a.Name])],trace.value);
   $('error').textContent=run?.Error||'';
   if(s||!reset)renderMembers(agent);
   if(reset) {
@@ -351,7 +363,7 @@ function render(reset,draft) {
     if(p.Text&&['running','cancelling'].includes(p.State)) messages.push(message({agent:name,text:p.Text||statusText[p.State]+'…'},true));
   }
   $('empty').hidden=busy||messages.length>0||!!trace.value;
-  if(trace.value&&!messages.length)messages.push(node('p','empty-list','这位助手还没有执行记录'));
+  if(trace.value&&!messages.length)messages.push(node('p','empty-list',trace.value===':human'?'暂时没有发给我的消息':'这位助手还没有执行记录'));
   $('sample').hidden=data.agents.length<2;
   $('messages').replaceChildren(...messages);
   if(reset||atEnd)log.scrollTop=log.scrollHeight;
@@ -456,7 +468,7 @@ $('composer').onsubmit=async e=>{
   $('fileList').inert=true;
   try {
     const target=await ensureSession();
-    const newTurn=$('delivery').value==='new';
+    const newTurn=$('delivery').value==='new',publishOnly=$('delivery').value==='post';
     const files=[...$('attachments').files];
     const source=$('attachmentURL').value.trim();
 
@@ -474,7 +486,7 @@ $('composer').onsubmit=async e=>{
       artifacts.push({artifact_id,receipt});
     }
     if(id!==target)return;
-    await request('ask',{id:target,text,newTurn,artifacts});
+    await request('ask',{id:target,text,newTurn,publishOnly,artifacts});
     if(id!==target)return;
     $('delivery').value='';clearAttachments();
     if($('text').value.trim()===text)$('text').value='';$('choices').hidden=true;

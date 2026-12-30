@@ -10,9 +10,14 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
 	"loom/internal/api/execution"
 	"loom/internal/server/collaboration"
-	"loom/internal/server/registry"
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/session"
+	"loom/internal/server/collaboration/trigger"
+	"loom/internal/server/knowledge"
+	"loom/internal/server/runtimemanager"
 )
 
 func reviewOK(t *testing.T, err error) {
@@ -40,7 +45,7 @@ func reviewReconnect(t *testing.T, gap bool) {
 	h := newHarness(t, &fakeProvider{name: "dev"})
 	defer h.eng.Close()
 	g := h.newSession(t, "dev")
-	ep := registry.New("dev", "test-only")
+	ep := runtimemanager.New("dev", "test-only")
 	h.runners["dev"] = ep
 	ep.Reconcile = func(fs []protocol.Frame) ([]protocol.Frame, error) { return h.eng.Reconcile("dev", fs) }
 	ready := make(chan error, 12)
@@ -158,7 +163,7 @@ func TestIndependentReviewInvalidCrossGroupReference(t *testing.T) {
 	}})
 	defer h.eng.Close()
 	g := h.newSession(t, "dev")
-	child, err := h.eng.NewChild(g.ID, collaboration.SessionSettings{Owner: "main"}, ".", "")
+	child, err := h.eng.NewChild(g.ID, session.Settings{Owner: "main"}, ".", "")
 	reviewOK(t, err)
 	addr = "@群[" + child.ID + "]"
 	reviewOK(t, h.eng.Start(g.ID, "main", "go"))
@@ -174,7 +179,7 @@ func TestIndependentReviewIdleBetweenTicks(t *testing.T) {
 	h := newHarness(t, &fakeProvider{name: "dev", respond: func(q, _ string) string { return "ok" }})
 	defer h.eng.Close()
 	g := h.newSession(t, "dev")
-	reviewOK(t, h.eng.Schedule(g.ID, collaboration.Trigger{Target: g.Agents["main"].ID, Text: "idle", Idle: 1}))
+	reviewOK(t, h.eng.Schedule(g.ID, trigger.Schedule{Target: g.Agents["main"].ID, Text: "idle", Idle: 1}))
 	now := time.Now()
 	reviewOK(t, h.eng.Tick(now))
 
@@ -199,7 +204,7 @@ func TestIndependentReviewRecentRecall(t *testing.T) {
 	h := newHarness(t, p)
 	defer h.eng.Close()
 	g := h.newSession(t, "dev")
-	policy := collaboration.DefaultPolicy()
+	policy := session.DefaultPolicy()
 	policy.Recent = 1
 	reviewOK(t, h.eng.SetPolicy(g.ID, policy))
 	reviewOK(t, h.eng.Participation(g.ID, g.Agents["reviewer"].ID, "offline"))
@@ -267,7 +272,7 @@ func TestIndependentReviewLateMember(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("first turn not running")
 	}
-	err := h.eng.SaveAgent(g.ID, "late", collaboration.AgentState{Provider: "dev", Cwd: "."}, true)
+	err := h.eng.SaveAgent(g.ID, "late", ai.Binding{Provider: "dev", Cwd: "."}, true)
 	close(release)
 	reviewOK(t, err)
 	reviewDone(t, h, g.ID)
@@ -297,9 +302,9 @@ func reviewSelection(t *testing.T, approval bool) {
 	c.Agents["pay"] = collaboration.Agent{Optional: collaboration.Options{Models: []string{"m2"}}}
 	reviewOK(t, h.eng.SaveCatalog(c))
 	g := h.newSession(t, p.name)
-	reviewOK(t, h.eng.SaveAgent(g.ID, "reviewer", collaboration.AgentState{Profile: "pay", Cwd: "."}, false))
-	reviewOK(t, h.eng.Scheduler.UpdateSession(g.ID, collaboration.SessionSettings{Budget: 1, Owner: "main", Status: "active"}))
-	policy := collaboration.DefaultPolicy()
+	reviewOK(t, h.eng.SaveAgent(g.ID, "reviewer", ai.Binding{Profile: "pay", Cwd: "."}, false))
+	reviewOK(t, h.eng.Scheduler.UpdateSession(g.ID, session.Settings{Budget: 1, Owner: "main", Status: "active"}))
+	policy := session.DefaultPolicy()
 	if approval {
 		policy.Limit = 1
 	}
@@ -319,5 +324,102 @@ func reviewSelection(t *testing.T, approval bool) {
 	}
 	if p.tasks[2].Model != "m2" {
 		t.Errorf("approved selection m2 became model=%q task=%q", p.tasks[2].Model, p.tasks[2].Prompt)
+	}
+}
+
+func TestInvalidRouteKeepsAnswerWithoutPartialEffects(t *testing.T) {
+	for _, answer := range []string{"@unknown @reviewer check", "@reviewer @unknown check", "@reviewer check\n@spawn dev helper task\n@spawn admin invalid task", "@reviewer check\n@invite dev"} {
+		t.Run(answer, func(t *testing.T) {
+			h := newHarness(t, &fakeProvider{name: "dev", respond: func(msg, _ string) string {
+				if msg == "start" {
+					return answer
+				}
+				return "done"
+			}})
+			defer h.eng.Close()
+			reviewOK(t, h.eng.SaveCatalog(teamCatalog()))
+			g := h.newSession(t, "dev")
+			reviewOK(t, h.eng.SetTeam(g.ID, 8, nil))
+			reviewOK(t, h.eng.SaveAgent(g.ID, "main", ai.Binding{Cwd: ".", Profile: "lead"}, false))
+			reviewOK(t, h.eng.Send(g.ID, "main", "start", true))
+			reviewDone(t, h, g.ID)
+			s := reviewGet(t, h, g.ID)
+			if len(s.Deliveries) != 1 || len(s.Agents) != len(g.Agents) || s.AutoCount != 0 || len(s.History) != 2 || s.History[1].Text != answer || s.Executions[0].Error == "" {
+				t.Fatalf("members=%d history=%d deliveries=%d auto=%d error=%q", len(s.Agents), len(s.History), len(s.Deliveries), s.AutoCount, s.Executions[0].Error)
+			}
+		})
+	}
+}
+
+func TestContextSelectionAfterClear(t *testing.T) {
+	p := &fakeProvider{name: "dev", respond: func(q, _ string) string { return "ok" }}
+	h := newHarness(t, p)
+	defer h.eng.Close()
+	g := h.newSession(t, "dev")
+	policy := session.DefaultPolicy()
+	policy.Recent = 4
+	reviewOK(t, h.eng.SetPolicy(g.ID, policy))
+	reviewOK(t, h.eng.Post(g.ID, "before-clear"))
+	reviewOK(t, h.eng.Participation(g.ID, g.Agents["main"].ID, "clear"))
+	s := reviewGet(t, h, g.ID)
+	reviewOK(t, h.eng.SaveAgent(g.ID, "main", s.Agents["main"], false))
+	reviewOK(t, h.eng.Post(g.ID, "after-clear"))
+	reviewOK(t, h.eng.Send(g.ID, "main", "check", true))
+	reviewDone(t, h, g.ID)
+	if got := p.prompts()[0]; strings.Contains(got, "before-clear") || !strings.Contains(got, "after-clear") {
+		t.Fatal(got)
+	}
+}
+
+func TestBindingTracksInstructions(t *testing.T) {
+	provider := &fakeProvider{name: "fake", respond: func(msg, _ string) string { return "ok" }}
+	h := newHarness(t, provider)
+	defer h.eng.Close()
+	c := teamCatalog()
+	reviewOK(t, h.eng.SaveCatalog(c))
+	g := h.newSession(t, "fake")
+	a := ai.Binding{Profile: "lead", Cwd: "."}
+	reviewOK(t, h.eng.SaveAgent(g.ID, "main", a, false))
+	ask := func(s string) protocol.ExecutionRequest {
+		t.Helper()
+		_, err := h.eng.Ask(t.Context(), g.ID, s, collaboration.AskOptions{})
+		reviewOK(t, err)
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return provider.tasks[len(provider.tasks)-1]
+	}
+	ask("first-task")
+	if ask("second-task").ResumeID == "" {
+		t.Fatal("unchanged instructions should resume")
+	}
+	c.Skills["go"] = "revised-skill"
+	reviewOK(t, h.eng.SaveCatalog(c))
+	if req := ask("third-task"); req.ResumeID != "" || !strings.Contains(req.SystemPrompt, "revised-skill") || !strings.Contains(req.Prompt, "first-task") || strings.Count(req.Prompt, "third-task") != 1 {
+		t.Errorf("skill change: resume=%q input=%q", req.ResumeID, req.Prompt)
+	}
+	a.Prompt = "new-member-instructions"
+	reviewOK(t, h.eng.SaveAgent(g.ID, "main", a, false))
+	if req := ask("fourth-task"); req.ResumeID != "" || !strings.Contains(req.SystemPrompt, a.Prompt) || !strings.Contains(req.Prompt, "third-task") {
+		t.Errorf("prompt change: resume=%q input=%q", req.ResumeID, req.Prompt)
+	}
+	if ask("fifth-task").ResumeID == "" {
+		t.Fatal("new binding not reused")
+	}
+	c.Knowledge = knowledge.Index{"returns": {Description: "initial-policy", Source: "manual", Scope: "support"}}
+	reviewOK(t, h.eng.SaveCatalog(c))
+	if req := ask("returns"); req.ResumeID == "" || !strings.Contains(req.Prompt, "initial-policy") {
+		t.Fatal(req.Prompt)
+	}
+	c.Knowledge["other"] = knowledge.Entry{Description: "unrelated", Source: "manual", Scope: "billing"}
+	reviewOK(t, h.eng.SaveCatalog(c))
+	if ask("unrelated-change").ResumeID == "" {
+		t.Fatal("unrelated edit invalidated binding")
+	}
+	entry := c.Knowledge["returns"]
+	entry.Description = "current-policy"
+	c.Knowledge["returns"] = entry
+	reviewOK(t, h.eng.SaveCatalog(c))
+	if req := ask("returns"); req.ResumeID != "" || !strings.Contains(req.Prompt, "current-policy") || strings.Contains(req.Prompt, "initial-policy") {
+		t.Errorf("stale knowledge: %s %s", req.ResumeID, req.Prompt)
 	}
 }

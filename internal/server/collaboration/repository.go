@@ -3,13 +3,17 @@ package collaboration
 import (
 	"crypto/rand"
 	"encoding/hex"
+
+	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/messaging"
+	"loom/internal/server/collaboration/session"
 )
 
 // SessionSpec describes a session to create.
 type SessionSpec struct {
 	ParentID string
-	SessionSettings
-	Members map[string]AgentState
+	session.Settings
+	Members map[string]ai.Binding
 	Limit   int
 	Title   string
 
@@ -28,7 +32,7 @@ type Repository interface {
 	UpdatePair(id, target string, change func(*Session, *Session) error) error
 	UpdateSession(id string, change func(*Session) error) error
 	DeleteSession(id string) error
-	ListMessages(id string, limit int) ([]Message, error)
+	ListMessages(id string, limit int) ([]messaging.Message, error)
 	AppendEvent(TurnEvent) (*TurnEvent, error)
 	ListEvents(id string, limit int) ([]TurnEvent, error)
 	Catalog() (Catalog, error)

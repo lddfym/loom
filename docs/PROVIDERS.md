@@ -145,3 +145,33 @@ LOOM_TEST_CODEX=1 go test ./internal/runtime/harness/codex -run TestLocalAppServ
 | 换模型后上下文丢失 | 重启进程时没带 `--resume` / `thread/resume` |
 | 中断后进程残留 | 只杀了子进程，没杀进程组 |
 | steer 串到子 agent | 没过滤 `parent_tool_use_id` / `agent_id` |
+
+## 群内主动发言
+
+构建使用 Go 1.25 或更高版本。该功能按成员授权，已有配置保持原有文本协作方式。Server 和 Runtime 需要一起更新。
+
+1. 在 Runtime 的 `providers.json` 中，把下方片段合入需要启用的 Claude 或 Codex 配置。保留原有其他服务，重启 Runtime 更新清单。远程 Server 使用受信任的 HTTPS 地址。明文 HTTP 仅用于回环 IP。
+2. Server 启用 `a2a.enabled`，知识目录的 MCP 服务登记 `loom`，给发送成员授权 `loom.send_message`。仅为可信任的执行环境启用自动批准。浏览器免密走查不会授予工具权限。
+3. 输入模板列出本群可联系成员的 ID。工具只接受明确的同群其他 AI 成员。Server 根据执行确定发送者、所在群和权限。每次新操作指定新的 operation_id，网络重试保留原参数。
+
+```json
+{
+  "mcp": {
+    "loom": {
+      "url": "http://127.0.0.1:7331/mcp",
+      "tools": ["send_message"],
+      "auto_approve": true
+    }
+  }
+}
+```
+
+例如 `send_message` 的调用参数为 `{"operation_id":"verify-1","to":["b5"],"text":"请复测登录页。"}`。返回的 `published` 表示发言已保存，`waiting` 表示投递待放行。两者都不能证明对方已经完成工作。重复目标只投递一次。同一轮使用相同操作标识修改参数会失败。
+
+`to: []` 仅发表。可填同群成员 ID，也可由负责人单独填一个本轮授权的直接父群或子群 ID。回执的 `deliveries` 列出提交时逐目标决定，包括待消费、真人可取、离线跳过和待批准。重试返回该次操作的原始决定。向父群发言的额度按父群独立计算。
+
+最终文本中的点名不会再次触发投递。返回 `[[silent]]` 可免发最终文本，已发布的文件仍保留。普通最终答复会另发一条消息。
+
+Server 在本次执行首帧附带临时授权。Runtime 通过进程环境提供给 CLI，工具请求使用 Bearer 认证。该执行结束后关闭对应进程，后续仍可按原有条件恢复原生会话。仅在可信工作目录和可信 Runtime 上使用，避免将环境或执行请求转储到日志。
+
+用 `go test -run TestMemberMCP ./internal/server` 验证收发。安装两种 CLI 后可运行 `LOOM_TEST_MCP_CLI=1 go test -count=1 -run TestCLIDiscovery ./internal/server/transport/mcp` 检查原生工具发现。可用 `LOOM_TEST_CLAUDE_BIN` 指定 Claude 可执行文件。该检查使用本地模拟模型端点。

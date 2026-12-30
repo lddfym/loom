@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/messaging"
 )
 
 func TestSessionLifecycle(t *testing.T) {
@@ -41,7 +42,7 @@ func TestAppendAssignsMonotonicSequence(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sess, _ := s.CreateSession(collaboration.SessionSpec{})
 	for i := 1; i <= 3; i++ {
-		m, err := s.AppendMessage(collaboration.Message{SessionID: sess.ID, Role: "user", Text: "m"})
+		m, err := s.AppendMessage(messaging.Message{SessionID: sess.ID, Role: "user", Text: "m"})
 		if err != nil {
 			t.Fatal(err)
 		}

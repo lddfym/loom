@@ -8,7 +8,10 @@ import (
 	"loom/internal/api/execution"
 	"loom/internal/api/resource"
 	"loom/internal/server/collaboration"
+	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/knowledge"
+	"loom/internal/server/policies/context/recent"
+	"loom/internal/server/policies/interaction/standard"
 )
 
 // Hold the transport before queued, and again after started. Neither a
@@ -109,7 +112,7 @@ func TestPendingDirectoryAndThreshold(t *testing.T) {
 	if !strings.Contains(sc.Snapshot(s.ID).Agents["main"].Error, "目录") {
 		t.Fatal("missing directory was accepted")
 	}
-	if err = h.eng.SaveAgent(s.ID, "main", collaboration.AgentState{Provider: p.name, Cwd: ".", Harness: "invalid"}, false); err != nil {
+	if err = h.eng.SaveAgent(s.ID, "main", ai.Binding{Provider: p.name, Cwd: ".", Harness: "invalid"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if x := records(t, h, s.ID); len(x) != 0 {
@@ -139,7 +142,7 @@ func TestDirectedContextAfterRestartAndSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.eng.Scheduler.Close()
-	h.eng = collaboration.New(ctx, h.cfg, h.store, h.runners, knowledge.NewWorkflows(""))
+	h.eng = collaboration.New(ctx, h.cfg, h.store, h.runners, knowledge.NewWorkflows(""), recent.Policy{}, standard.Policy{})
 	defer h.eng.Scheduler.Close()
 	if err := h.eng.Scheduler.Restore(); err != nil {
 		t.Fatal(err)

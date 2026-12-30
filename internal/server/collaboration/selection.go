@@ -3,21 +3,15 @@ package collaboration
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"slices"
 	"strings"
 
 	"loom/internal/api/resource"
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai/execution"
 )
 
-// Options are grants to request a temporary capability, not active grants.
-type Options struct {
-	Skills []string `json:"skills,omitempty"`
-	Tools  []string `json:"tools,omitempty"`
-	Models []string `json:"models,omitempty"`
-}
-
+// Only offer temporary capability choices supported by this harness.
 func choices(a Agent, h resource.Harness) Options {
 	o := Options{Skills: a.Optional.Skills}
 	for _, v := range a.Optional.Tools {
@@ -31,14 +25,6 @@ func choices(a Agent, h resource.Harness) Options {
 		}
 	}
 	return o
-}
-
-func offer(s *Session, o Options) string {
-	if s.Closed() || s.Budget <= s.Used || len(o.Skills)+len(o.Tools)+len(o.Models) == 0 {
-		return ""
-	}
-	b, _ := json.Marshal(o)
-	return fmt.Sprintf("[Optional capabilities available for one follow-up: %s. Remaining session calls: %d. If needed reply ONLY with @use {\"skills\":[],\"tools\":[],\"model\":\"\",\"task\":\"next step\"}, choosing listed names. Do not invent permissions.]\n", b, s.Budget-s.Used)
 }
 
 // The budget is charged only when this attempt is committed.

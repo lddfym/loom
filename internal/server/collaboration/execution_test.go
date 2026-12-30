@@ -9,8 +9,10 @@ import (
 
 	"loom/internal/api/execution"
 	"loom/internal/server/collaboration"
-	"loom/internal/server/collaboration/execution"
+	"loom/internal/server/collaboration/member/ai/execution"
 	"loom/internal/server/knowledge"
+	"loom/internal/server/policies/context/recent"
+	"loom/internal/server/policies/interaction/standard"
 )
 
 func waitFor(t *testing.T, fn func() bool) {
@@ -171,7 +173,7 @@ func TestUnknownBlocksOnlyItsAgentAndSurvivesRestart(t *testing.T) {
 		if manual {
 			h.runners[p.name] = p
 		}
-		h.eng = collaboration.New(context.Background(), h.cfg, h.store, h.runners, knowledge.NewWorkflows(""))
+		h.eng = collaboration.New(context.Background(), h.cfg, h.store, h.runners, knowledge.NewWorkflows(""), recent.Policy{}, standard.Policy{})
 		sc = h.eng
 		if err := sc.Restore(); err != nil {
 			t.Fatal(err)

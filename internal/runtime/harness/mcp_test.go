@@ -67,3 +67,33 @@ func TestPublisherRequiresGrantAndKnownCommand(t *testing.T) {
 		t.Fatal("unexpected flag")
 	}
 }
+
+func TestMemberGrantScope(t *testing.T) {
+	const grant = "only-for-one-turn"
+	spec := Spec{Command: "cli", MCP: map[string]MCPService{"loom": {URL: "http://127.0.0.1:7331/mcp", Tools: []string{"send_message"}}}}
+	opts := OpenOptions{Tools: []string{"loom.send_message"}}
+	if _, err := opts.Services(spec); err == nil {
+		t.Fatal("missing grant")
+	}
+	opts.MemberGrant = grant
+	if _, err := opts.Services(spec); err != nil {
+		t.Fatal(err)
+	}
+	cmd := Command(spec, opts, nil)
+	if slices.Contains(cmd.Args, grant) || !slices.Contains(cmd.Env, "LOOM_MEMBER_GRANT="+grant) {
+		t.Fatal("grant must be passed via environment")
+	}
+	task := protocol.ExecutionRequest{}
+	task.MemberGrant = grant
+	if (&Resource{binding: task}).Matches(task) || (&Resource{}).Matches(task) {
+		t.Fatal("reuse of a credentialed process")
+	}
+	spec.MCP["loom"] = MCPService{Command: os.Args[0], Tools: []string{"send_message"}}
+	if _, err := opts.Services(spec); err == nil {
+		t.Fatal("accepted a local process instead of HTTP")
+	}
+	opts.Tools = nil
+	if _, err := opts.Services(spec); err == nil {
+		t.Fatal("unexpected grant")
+	}
+}
