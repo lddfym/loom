@@ -1,0 +1,18 @@
+{
+  "default": "main",
+  "agents": [
+    {
+      "name": "main",
+      "description": "generalist; chairs the session"
+    },
+    {
+      "name": "reviewer",
+      "description": "strict reviewer; reads before agreeing",
+      "system_prompt_file": "reviewer.md"
+    },
+    {
+      "name": "planner",
+      "description": "breaks work into independently verifiable steps"
+    }
+  ]
+}

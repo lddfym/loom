@@ -1,0 +1,13 @@
+{
+  "session": {
+    "max_session_depth": 3,
+    "max_auto_deliveries": 30
+  },
+  "context": {
+    "history_query": true,
+    "recent_history_limit": 0
+  },
+  "runtime": {
+    "offline_grace_seconds": 60
+  }
+}

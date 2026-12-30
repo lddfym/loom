@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Loom · 协作空间</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+<script defer src="/directories.js"></script>
+<script defer src="/defaults.js"></script>
+<script defer src="/composer.js"></script>
+<script defer src="/workspace.js"></script>
+<script defer src="/sessions.js"></script>
+<body class="loading">
+<aside>
+ <div class="brand"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#126653"/><path d="M7 11L15 23L22 11M12 11L20 23L27 11" fill="none" stroke="#efffd1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Loom</div>
+ <button class="new" id="new"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建会话</button>
+ <button id="library"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h6v16H3zM12 5l5-1 4 15-5 1zM3 8h6"/></svg>资源库与机器<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+ <h2 class="heading">会话记录<select id="sessionFilter" aria-label="按协作状态筛选"><option value="">全部</option><option value="active">活跃</option><option value="closed">已关闭</option></select></h2>
+ <div class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0"/></svg><input id="filter" type="search" placeholder="搜索会话、助手或标签" aria-label="搜索会话、助手或标签"></div>
+ <nav id="sessions"></nav>
+ <footer><span id="connection"></span><button id="logout" title="退出登录" aria-label="退出登录" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M10 12h11m-5-5 5 5-5 5"/></svg></button></footer>
+</aside>
+<main>
+ <header>
+  <button id="menu" aria-label="会话列表">☰</button>
+  <div class="title"><strong id="title"></strong><small><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18V6q0-1 1-1h6l2 3h10q1 0 1 1v9q0 1-1 1H3q-1 0-1-1"/></svg><span id="cwd"></span></small></div>
+  <select id="trace" aria-label="查看成员轨迹"></select>
+  <div class="session-actions"><button id="usage">用量</button><button id="export">导出</button><button id="rename">重命名</button><button id="delete">删除</button></div>
+  <button id="team" aria-label="协作助手" title="展开或收起助手面板"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M15 4v16"/></svg></button>
+ </header>
+ <div id="sessionBar" hidden></div>
+ <section id="log">
+  <div class="inner" id="messages"></div>
+ </section>
+ <div class="bottom inner">
+  <div id="empty" hidden>
+   <svg id="weave" viewBox="0 0 240 88" aria-hidden="true">
+    <defs><linearGradient id="thread"><stop stop-color="#6da4e8"/><stop offset=".46" stop-color="#008977"/><stop offset="1" stop-color="#72c69a"/></linearGradient></defs>
+   </svg>
+   <h1>开始一次协作</h1>
+   <p>直接提问，或用 @ 指定助手并行分工</p>
+  </div>
+  <div id="error" role="alert"></div>
+  <form id="composer">
+   <input type="file" multiple hidden id="attachments" aria-label="附加文件">
+   <div id="fileList" hidden></div>
+   <div id="urlRow" hidden><input type="url" id="attachmentURL" placeholder="粘贴 HTTPS 文件链接" aria-label="文件链接"><button type="button" id="unlink" aria-label="移除链接">×</button></div>
+   <textarea id="text" rows="3" aria-label="消息" placeholder="输入消息，或 @助手 分工…" required></textarea>
+   <div class="tools">
+    <button type="button" id="attach" title="添加文件" aria-label="添加文件"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13.5l7.5-7.6a2.5 2.5 0 0 1 3.6 3.5l-10 10a4.5 4.5 0 0 1-6.4-6.3l10-10a6.5 6.5 0 0 1 9.2 9.2l-9 9"/></svg></button>
+    <button type="button" id="link" title="添加文件链接" aria-label="添加文件链接" aria-controls="urlRow" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg></button>
+    <button type="button" aria-label="提及助手" id="mention" title="插入助手">@</button>
+    <select id="workflow" aria-label="工作流" title="工作流"></select>
+    <span id="hint">Shift + Enter 换行</span>
+    <select id="delivery" aria-label="发送方式" hidden></select>
+    <button id="send" class="primary" aria-label="发送" title="发送 (Enter)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
+    <button type="button" id="stop" hidden>全部停止</button>
+   </div>
+   <div id="choices" hidden></div>
+  </form>
+  <div id="prompts">
+   <button data-prompt="请梳理当前项目的目录结构、核心模块和调用关系，推荐一个阅读代码的顺序。"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6l-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/></svg>梳理项目</button>
+   <button data-prompt="请检查当前工作区的改动，指出潜在问题、影响范围以及建议补充的测试。"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10h12v5a6 6 0 0 1-12 0zM8 10V8a4 4 0 0 1 8 0v2M8 5 6 3M16 5l2-2M3 8l3 3M3 14h3M3 20l4-3M21 8l-3 3m3 3h-3m3 6-4-3M12 14v7"/></svg>审查改动</button>
+   <button data-prompt="请将下面的需求拆成可执行的步骤，列出依赖关系和验收条件。&#10;"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></svg>拆解需求</button>
+   <button id="sample"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M17 4a3.5 3.5 0 0 1 0 6.5M18 14q4 1 3 6"/></svg>并行分工</button>
+  </div>
+ </div>
+</main>
+<section class="panel">
+ <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M17 4a3.5 3.5 0 0 1 0 6.5M18 14q4 1 3 6"/></svg>协作助手 <span id="count"></span><button id="close">关闭</button></h2>
+ <div id="members"></div>
+ <div class="pair"><button id="addAgent"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>邀请助手</button><button id="editTeam">标签与上限</button></div>
+ <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h10m5 0h3M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"/></svg>回答设置</h2>
+ <small id="firstTip">首次发送时自动创建会话。</small>
+ <label>默认回答者<select id="agent"></select></label>
+ <div class="runtime-row"><label>执行机<select id="provider"></select></label>
+ <label>Harness<select id="tool"></select></label></div>
+ <small id="host"></small>
+ <div class="heading model-heading">
+  <label for="model">模型</label>
+  <select id="modelPicker" aria-label="选择可用模型" hidden></select>
+ </div>
+ <input id="model" list="models"><datalist id="models"></datalist>
+ <label>思考强度<select id="effort"></select></label>
+ <details id="sources"><summary>查看配置来源</summary></details>
+ <button id="apply">应用设置</button>
+ <small id="feedback"></small>
+</section>
+<dialog id="create">
+ <form id="newForm">
+  <h1>新建会话</h1>
+  <label>会话名称<input id="name" placeholder="默认使用第一条消息"></label>
+  <label>工作目录<input id="path" required value="." placeholder="相对路径或根目录内的绝对路径"></label><small>可填相对或绝对路径，. 表示执行机根目录</small>
+  <label>初始助手<select id="initial"></select></label>
+  <label>执行机（Runtime）<select id="initialTool"></select></label>
+  <small id="newDefaults" class="resolved"></small>
+  <p id="newError" role="alert"></p>
+  <div class="actions"><button type="button" id="back">取消</button><button class="primary">创建会话</button></div>
+ </form>
+</dialog>
+<dialog id="editor">
+ <form id="editorForm">
+  <div class="heading"><h1 id="editTitle"></h1><button id="dismiss" type="button" aria-label="关闭弹窗">✕</button></div>
+  <div id="tabs"></div>
+  <div id="editArea"><div id="items"></div><div id="fields"></div></div>
+  <div id="editError" role="alert"></div>
+  <div class="actions"><button id="remove" type="button">移除</button><button class="primary" id="save">保存</button></div>
+ </form>
+</dialog>
+</body>
+</html>

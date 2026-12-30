@@ -1,0 +1,170 @@
+package collaboration
+
+import (
+	"context"
+	"errors"
+
+	"sync"
+
+	"loom/internal/api/execution"
+	"loom/internal/server/collaboration/execution"
+)
+
+// Scheduler serializes work per (session, agent) across all submissions.
+// The lock serializes admission and wakeup decisions, never a Harness turn.
+type Scheduler struct {
+	admitted  map[string]uint64
+	recovered map[string]execution.Pool
+	workspace *Workspace
+	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	runs      map[string]*Run
+	wg        sync.WaitGroup
+	windows   map[execution.Pool]*execution.Window
+	batches   map[string]*batch
+	waiting   map[string]*work
+	waking    map[execution.Pool]bool
+}
+
+type Progress struct {
+	ID, State, Text, Error, Pending string
+	CanSteer                        bool
+}
+
+func (w *work) progress() *Progress {
+	return &Progress{ID: w.ID, State: w.State, Text: w.text.String(), Error: w.Error, Pending: w.Pending, CanSteer: w.canSteer}
+}
+
+type Run struct {
+	Active  bool
+	Error   string
+	Agents  map[string]*Progress
+	items   []*work
+	blocked map[string]string
+}
+
+func newScheduler(parent context.Context, eng *Workspace) *Scheduler {
+	ctx, cancel := context.WithCancel(parent)
+	s := &Scheduler{workspace: eng, ctx: ctx, cancel: cancel, runs: map[string]*Run{}, windows: map[execution.Pool]*execution.Window{}, waking: map[execution.Pool]bool{}}
+
+	s.batches = map[string]*batch{}
+	s.waiting = map[string]*work{}
+	return s
+}
+
+func (s *Scheduler) Close() { s.mu.Lock(); s.cancel(); s.mu.Unlock(); s.wg.Wait() }
+
+// Snapshot returns a copy safe to read after the lock is released.
+func (s *Scheduler) Snapshot(id string) *Run {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[id]
+	if r == nil {
+		return nil
+	}
+	out := &Run{Active: r.Active, Error: r.Error, Agents: make(map[string]*Progress, len(r.Agents))}
+	for key, p := range r.Agents {
+		item := *p
+		out.Agents[key] = &item
+	}
+	seen := map[string]bool{}
+	for _, w := range r.items {
+		if !seen[w.Agent] {
+			out.Agents[w.Agent] = w.progress()
+			seen[w.Agent] = true
+		}
+	}
+	return out
+}
+
+func (s *Scheduler) Active(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[id]
+	return r != nil && r.Active
+}
+
+func (s *Scheduler) Stop(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.runs[id]; r != nil {
+		var cancelled []string
+		err := s.workspace.store.UpdateSession(id, func(p *Session) error {
+			for _, d := range p.inbox() {
+				d.State, d.Reason = "skipped", "manual"
+				if m := p.message(d.MessageID); m != nil {
+					cancelled = append(cancelled, m.RequestID)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			r.Error = err.Error()
+		} else {
+			for _, rid := range cancelled {
+				if b := s.batches[rid]; b != nil {
+					s.complete(b, rid, nil, context.Canceled)
+				}
+			}
+		}
+		for _, w := range r.items {
+			s.stopWork(w)
+		}
+		s.pump(id)
+	}
+}
+
+func (s *Scheduler) DeleteSession(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.runs[id]; r != nil && (r.Active || len(r.blocked) > 0) {
+		return ErrBusy
+	}
+	if err := s.workspace.deleteSession(id); err != nil {
+		return err
+	}
+	delete(s.runs, id)
+	return nil
+}
+
+func (s *Scheduler) UpdateSession(id string, v SessionSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	return s.updateSession(id, v, "")
+}
+
+func (s *Scheduler) updateSession(id string, v SessionSettings, source string) error {
+	if r := s.runs[id]; r != nil && (r.Active || len(r.blocked) > 0) && v.Closed() {
+		return errors.New("请先停止当前执行或等待执行结束")
+	}
+	return s.workspace.saveSettings(id, v, source)
+}
+
+func (s *Scheduler) execute(ctx context.Context, sess *Session, w *work, j execution.Assignment, plan turnPlan) {
+	defer s.wg.Done()
+	if timeout := s.workspace.cfg.TurnTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	res, err := s.runTurn(ctx, sess, w, j, plan)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w.cancel(nil)
+	s.finish(w, res, err)
+	s.pump(sess.ID)
+	r := s.runs[sess.ID]
+	if errors.Is(err, protocol.ErrUnknown) {
+		// A quick reconnect can finish registration before this goroutine
+		// persists the disconnect. Check any receipt already reported.
+		if sess, loadErr := s.workspace.GetSession(sess.ID); loadErr == nil {
+			if restoreErr := s.restoreExecutions(sess); restoreErr != nil {
+				r.Error = restoreErr.Error()
+			}
+		}
+	}
+}
