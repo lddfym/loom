@@ -37,32 +37,13 @@ func (s *Engine) Schedule(id string, t trigger.Schedule) error {
 		return nil
 	})
 }
-func (s *Engine) tick(p *Session, at time.Time) error {
+func (s *Engine) tick(p *Session, at time.Time, c Catalog) error {
 	if p.Closed() {
 		return nil
 	}
+	changed := s.observeAvailability(p, at, c)
 	r := s.runs[p.ID]
-	busy := len(p.pending()) > 0 || r != nil && (r.Active || len(r.blocked) > 0)
-	changed := false
-	for name, a := range p.Agents {
-		ep := s.providers[s.resolveDefaults(a, Agent{}).Provider]
-		if ep == nil {
-			continue
-		}
-		online := ep.Machine().Online
-		if online && a.Unavailable != nil {
-			p.skipOffline(at)
-			a.Unavailable = nil
-			changed = true
-		} else if !online && a.Unavailable == nil {
-			a.Unavailable = &at
-			changed = true
-		}
-		p.Agents[name] = a
-	}
-	if p.skipOffline(at) {
-		changed = true
-	}
+	busy := len(p.pending()) > 0 || r != nil && (len(r.items) > 0 || len(r.blocked) > 0)
 	fire, due := p.Triggers.Advance(at, busy)
 	if !changed && !due {
 		return nil
@@ -71,7 +52,7 @@ func (s *Engine) tick(p *Session, at time.Time) error {
 		v.Triggers = p.Triggers
 		v.Deliveries = p.Deliveries
 		for k, a := range v.Agents {
-			a.Unavailable = p.Agents[k].Unavailable
+			a.OfflineAt = p.Agents[k].OfflineAt
 			v.Agents[k] = a
 		}
 		for _, t := range fire {
@@ -96,6 +77,10 @@ func (s *Engine) tick(p *Session, at time.Time) error {
 }
 
 func (s *Engine) Tick(at time.Time) error {
+	c, err := s.Catalog()
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	all, err := s.ListSessions()
@@ -103,7 +88,7 @@ func (s *Engine) Tick(at time.Time) error {
 		return err
 	}
 	for _, p := range all {
-		if err := s.tick(p, at); err != nil {
+		if err := s.tick(p, at, c); err != nil {
 			return err
 		}
 	}

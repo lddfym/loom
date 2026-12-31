@@ -13,14 +13,15 @@ import (
 // Resolve output against the execution snapshot before the shared commit.
 func (e *Workspace) publishReply(p, q *Session, w *work, out *TurnResult, final ai.Final, catalog Catalog) (int, bool) {
 	x := &w.Execution
-	text := final.Text
+	text := final.Text()
 	m := messaging.Message{Role: "assistant", Kind: "reply", Sender: x.MemberID, Text: text, ExecutionID: x.ID, RequestID: x.RequestID, Agent: x.Agent, Depth: x.Depth, Provider: x.Config.Provider, Model: x.Config.Model}
 	action := member.Outgoing{Message: m, NewTurn: true}
 	hint := e.resolveReply(p, w, final, catalog, &action)
 	if action.Group != "" {
-		if err := checkGroup(p, q, action.Message); err != nil {
+		if err := checkGroup(p, q, action.Message, action.Recipients); err != nil {
 			x.Error = err.Error()
 			action.Group = ""
+			action.Recipients = nil
 		}
 	}
 	for _, file := range out.Outputs {
@@ -44,92 +45,28 @@ func (e *Workspace) publishReply(p, q *Session, w *work, out *TurnResult, final 
 	return count, forwarded
 }
 
-func (p *Session) routePlan(q *Session, m messaging.Message, a messaging.Approval) (int, bool, error) {
-	// Only new automatic AI deliveries share an approval. A human's
-	// receipt is independent, even on the same statement.
-	if a.Group == "" {
-		var automatic []string
-		for _, id := range a.MemberIDs {
-			if p.Delivery(m.ID, id) != nil {
-				continue
-			}
-			if id == p.HumanID {
-				p.deliverTo(m, id, true)
-			} else if !slices.Contains(automatic, id) {
-				automatic = append(automatic, id)
-			}
-		}
-		if len(automatic) == 0 {
-			return 0, false, nil
-		}
-		a.MemberIDs = automatic
-	}
-	if a.Group != "" {
-		if err := checkGroup(p, q, m); err != nil {
-			return 0, false, err
-		}
-	}
-	if p.DeferIfLimited(a, p.Policy.Limit) {
-		return 0, false, nil
-	}
-	pending, err := p.applyPlan(q, m, a)
-	return pending, err == nil && a.Group != "", err
-}
-
-func (p *Session) applyPlan(q *Session, m messaging.Message, a messaging.Approval) (int, error) {
-	if a.Group != "" {
-		if err := checkGroup(p, q, m); err != nil {
-			return 0, err
-		}
-		deliverToOwner(p, q, m)
-		p.AutoCount++
-		return 0, nil
-	}
-	pending := 0
-	for _, id := range a.MemberIDs {
-		if p.participants().Name(id) == "" {
-			return 0, errors.New("原收件人已退出")
-		}
-	}
-	for _, id := range a.MemberIDs {
-		d := p.deliverTo(m, id, true)
-		p.AutoCount++
-		if d.State == "pending" {
-			pending++
-		}
-	}
-	return pending, nil
-}
-
 func (e *Workspace) resolveReply(p *Session, w *work, final ai.Final, catalog Catalog, action *member.Outgoing) *ai.InputHint {
 	x := &w.Execution
-	if final.Invalid != nil {
-		x.Error = final.Invalid.Error()
-		action.Message.Content = []messaging.Block{{Type: "text", Text: final.Text}}
-		return nil
-	}
-	if final.Syntax == nil {
-		if final.Text != "" {
-			action.Message.Content = []messaging.Block{{Type: "text", Text: final.Text}}
-		}
-		return nil
-	}
 	directory := p.participants()
-	blocks, targets, err := final.Syntax.Resolve(directory, p.History, x.Config)
-	action.Message.Content = blocks
+	blocks, targets, err := final.Resolve(directory, p.History, x.Config, nil)
 	if err != nil {
 		x.Error = err.Error()
+		action.Message.Content = []messaging.Block{{Type: "text", Text: action.Message.Text}}
 		return nil
 	}
+	action.Message.Content = blocks
 	if !e.cfg.A2A.Enabled {
 		return nil
 	}
-	if final.Syntax.Group != "" {
-		action.Group = final.Syntax.Group
-		return nil
+	if final.Group != "" {
+		if final.Selection != nil || len(final.Invitations) > 0 {
+			x.Error = "跨群发言不能同时改变成员配置"
+			return nil
+		}
+		action.Group = final.Group
 	}
-	if final.Selection != "" && x.Selection == nil {
-		want, err := parseSelection(final.Selection)
+	if final.Selection != nil && x.Selection == nil {
+		want, err := normalizeSelection(*final.Selection)
 		if err != nil {
 			x.Error = err.Error()
 			return nil

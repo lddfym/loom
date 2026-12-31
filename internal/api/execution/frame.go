@@ -73,8 +73,17 @@ func Message(id, typ string, index int, text string, artifacts []string) Frame {
 	return Frame{Kind: "message", ID: id, Type: typ, Index: &index, Content: blocks}
 }
 
+func (t ExecutionRequest) InputContent() []Block {
+	if t.Content != nil {
+		return t.Content
+	}
+	return Message(t.ID, "input", 0, t.Prompt, t.Artifacts).Content
+}
+
 func Input(t ExecutionRequest) Frame {
-	f := Message(t.ID, "input", 0, t.Prompt, t.Artifacts)
+	index := 0
+	f := Frame{Kind: "message", ID: t.ID, Type: "input", Index: &index, Content: t.InputContent()}
+	t.Content = nil
 	f.Native, f.Record = t.ResumeID, t.Record
 	t.ID, t.Prompt, t.ResumeID, t.Record, t.Artifacts, t.Generation = "", "", "", nil, nil, 0
 	f.Snapshot = &t
@@ -116,6 +125,9 @@ func (f Frame) DecodeInput() (ExecutionRequest, error) {
 		t.ResumeID, t.Record = f.Native, f.Record
 	} else if f.Snapshot != nil || f.Native != "" || f.Record != nil || len(files) != 0 || text == "" {
 		return t, errors.New("append requires text only")
+	}
+	if len(files) > 0 {
+		t.Content = f.Content
 	}
 	t.ID, t.Prompt, t.Artifacts = f.ID, text, files
 	return t, nil

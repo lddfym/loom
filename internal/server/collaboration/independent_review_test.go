@@ -163,7 +163,7 @@ func TestIndependentReviewInvalidCrossGroupReference(t *testing.T) {
 	}})
 	defer h.eng.Close()
 	g := h.newSession(t, "dev")
-	child, err := h.eng.NewChild(g.ID, session.Settings{Owner: "main"}, ".", "")
+	child, err := h.eng.NewChild(g.ID, session.Settings{Owner: "main"}, "", ".", "")
 	reviewOK(t, err)
 	addr = "@群[" + child.ID + "]"
 	reviewOK(t, h.eng.Start(g.ID, "main", "go"))

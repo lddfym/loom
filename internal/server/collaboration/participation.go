@@ -3,33 +3,26 @@ package collaboration
 import (
 	"errors"
 	"time"
-
-	"loom/internal/server/collaboration/member/ai"
-	"loom/internal/server/collaboration/session"
 )
 
-func (s *Engine) SetPolicy(id string, v session.Policy) error {
-	if err := v.Validate(); err != nil {
-		return err
-	}
-	return s.change(id, func(p *Session) error {
-		if p.ParentID != "" && v.Depth != p.Policy.Depth {
-			return errors.New("群深度请在根群设置")
+// Expire old receipts before clearing a deadline on reconnect.
+func (e *Workspace) observeAvailability(p *Session, at time.Time, c Catalog) bool {
+	changed := p.skipOffline(at)
+	for name, a := range p.Agents {
+		ep := e.providers[e.resolveDefaults(a, c.Agents[a.Profile]).Provider]
+		if ep != nil && a.ObserveRuntime(ep.Machine().Online, at, time.Duration(p.Policy.Grace)*time.Second) {
+			p.Agents[name] = a
+			changed = true
 		}
-		p.Policy = v
-		p.skipOffline(time.Now())
-		return nil
-	})
+	}
+	return p.skipOffline(at) || changed
 }
 
-func (p *Session) timedOut(a ai.Binding, at time.Time) bool {
-	return a.Unavailable != nil && !at.Before(a.Unavailable.Add(time.Duration(p.Policy.Grace)*time.Second))
-}
 func (p *Session) skipOffline(at time.Time) bool {
 	changed := false
 	for i, d := range p.Deliveries {
 		a := p.Agents[d.Agent]
-		if d.State == "pending" && (a.Offline || p.timedOut(a, at)) {
+		if d.State == "pending" && a.IsOffline(at) {
 			p.Deliveries[i].State = "skipped"
 			p.Deliveries[i].Reason = "offline"
 			changed = true

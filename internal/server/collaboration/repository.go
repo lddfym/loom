@@ -18,7 +18,6 @@ type SessionSpec struct {
 	Title   string
 
 	DefaultAgent string
-	Workflow     string
 }
 
 // Repository is the persistence contract used by collaboration.

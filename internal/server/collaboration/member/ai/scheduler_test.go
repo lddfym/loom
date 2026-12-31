@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"loom/internal/api/execution"
 	"loom/internal/server/collaboration/member"
 	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/collaboration/member/ai/execution"
@@ -27,7 +28,7 @@ func TestIndependentThenContinuation(t *testing.T) {
 		t.Fatal(ids)
 	}
 	j, _, err := ai.PrepareInput(standard.Policy{}, &l, queues["a"][0], ids, ai.InputHint{}, ai.Background{})
-	if err != nil || j.Input != "[#1] 1\n\n[#2] 2" {
+	if err != nil || len(j.Input) != 1 || j.Input[0].Text != "[#1] 1\n\n[#2] 2" {
 		t.Fatal(j, err)
 	}
 	x := execution.Execution{MemberID: "a", Epoch: 1, Inputs: []execution.Input{{State: "delivered"}}}
@@ -42,14 +43,16 @@ func TestIndependentThenContinuation(t *testing.T) {
 
 type customPrompt struct{ standard.Policy }
 
-func (customPrompt) Render(ai.PromptData) string { return "custom wording" }
+func (customPrompt) Render(ai.PromptData) []protocol.Block {
+	return []protocol.Block{{Type: "text", Text: "custom wording"}}
+}
 
 func TestKnowledgeSelectionDoesNotDependOnPromptWording(t *testing.T) {
 	var l messaging.Ledger
 	m := l.Publish(messaging.Message{ID: "one", Text: "refunds"})
 	d, _ := l.Deliver(m, "a", "a", true)
 	j, _, err := ai.PrepareInput(customPrompt{}, &l, d, []string{"one"}, ai.InputHint{}, ai.Background{})
-	if err != nil || j.Input != "custom wording" || j.Lookup != "refunds" {
+	if err != nil || len(j.Input) != 1 || j.Input[0].Text != "custom wording" || j.Lookup != "refunds" {
 		t.Fatal(j, err)
 	}
 }

@@ -78,6 +78,8 @@ type Publisher struct {
 	Argument string `json:"argument"`
 }
 type ExecutionRequest struct {
+	// Content preserves attachment positions until local file resolution.
+	Content       []Block           `json:"-"`
 	MemberGrant   string            `json:"member_grant,omitempty"`
 	Publisher     *Publisher        `json:"publisher,omitempty"`
 	ReadGrants    map[string]string `json:"read_grants,omitempty"`

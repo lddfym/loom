@@ -13,7 +13,7 @@ func (x *Execution) Recover(f protocol.Frame) (kind, text string) {
 		x.ResolvedCwd = f.ResolvedCwd
 	}
 	res, err := f.Outcome()
-	x.Input = ""
+	x.Input = nil
 	x.Partial = ""
 	x.Error = ""
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"loom/internal/api/execution"
 	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/knowledge"
 )
@@ -27,8 +28,8 @@ func TestBuildSystemPrompt(t *testing.T) {
 }
 
 func TestSelectedSkillsAndRecovery(t *testing.T) {
-	p, err := (Policy{}).Build(ai.PromptInput{Skills: []ai.Resource{{Name: "refund", Body: "check receipt"}}, Input: "run"})
-	if err != nil || !strings.Contains(p.System, "check receipt") || p.Input != "run" {
+	p, err := (Policy{}).Build(ai.PromptInput{Skills: []ai.Resource{{Name: "refund", Body: "check receipt"}}, Input: []protocol.Block{{Type: "text", Text: "run"}}})
+	if err != nil || !strings.Contains(p.System, "check receipt") || len(p.Input) != 1 || p.Input[0].Text != "run" {
 		t.Fatal(p, err)
 	}
 }

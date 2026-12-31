@@ -29,6 +29,8 @@ const SchemaVersion = 3
 // ErrNotFound is returned when a session does not exist.
 var ErrNotFound = errors.New("session not found")
 
+var errIncomplete = errors.New("跨群写入未完成，请核对文件")
+
 // Store owns the Loom data directory.
 type Store struct {
 	root     string
@@ -36,12 +38,14 @@ type Store struct {
 
 	mu         sync.Mutex
 	incomplete bool
+	replace    func(string, any) error
 }
 
 // New ensures the directory tree exists.
 func New(root string) (*Store, error) {
 	s := &Store{
 		root:     root,
+		replace:  writeJSONAtomic,
 		sessions: filepath.Join(root, "sessions"),
 	}
 	if err := os.MkdirAll(s.sessions, 0o755); err != nil {
@@ -71,7 +75,6 @@ func (s *Store) CreateSession(in collaboration.SessionSpec) (*collaboration.Sess
 		Title:     strings.TrimSpace(in.Title),
 
 		DefaultAgent: in.DefaultAgent,
-		Workflow:     in.Workflow,
 		Agents:       in.Members,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -80,17 +83,18 @@ func (s *Store) CreateSession(in collaboration.SessionSpec) (*collaboration.Sess
 	for name, member := range sess.Agents {
 		member.ID = sess.NewMemberID()
 		member.Epoch = 1
+		member.ClearedThrough = nil
 		member.Offline = false
-		member.Unavailable = nil
+		member.OfflineAt = nil
 		sess.Agents[name] = member
 	}
 	sess.Policy = session.DefaultPolicy()
 	normalize(sess)
-	if err := os.MkdirAll(s.sessionDir(sess.ID), 0o755); err != nil {
-		return nil, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.incomplete {
+		return nil, errIncomplete
+	}
 	if err := s.saveLocked(sess); err != nil {
 		return nil, err
 	}
@@ -109,7 +113,7 @@ func (s *Store) GetSession(id string) (*collaboration.Session, error) {
 }
 func (s *Store) loadSession(id string) (*collaboration.Session, error) {
 	if s.incomplete {
-		return nil, errors.New("跨群写入未完成，请核对文件")
+		return nil, errIncomplete
 	}
 	if !validID(id) {
 		return nil, fmt.Errorf("invalid session id %q", id)
@@ -123,6 +127,9 @@ func (s *Store) loadSession(id string) (*collaboration.Session, error) {
 	}
 	if sess.Schema != SchemaVersion {
 		return nil, fmt.Errorf("session %s has schema %d, expected %d. Start with a fresh server home", id, sess.Schema, SchemaVersion)
+	}
+	if sess.ID != id {
+		return nil, fmt.Errorf("session identity mismatch in %s", id)
 	}
 	normalize(&sess)
 	return &sess, nil
@@ -144,15 +151,13 @@ func normalize(s *collaboration.Session) {
 	if s.Schema == 0 {
 		s.Schema = SchemaVersion
 	}
-	if s.Workflow == "" {
-		s.Workflow = "default"
-	}
+
 }
 
 // Updates always merge into the latest session under the store lock.
 func (s *Store) saveLocked(sess *collaboration.Session) error {
 	sess.UpdatedAt = time.Now().UTC()
-	return writeJSONAtomic(s.metaPath(sess.ID), sess)
+	return s.replace(s.metaPath(sess.ID), sess)
 }
 
 // Exists reports whether the session directory holds a meta.json.
@@ -166,6 +171,12 @@ func (s *Store) Exists(id string) bool {
 
 // ListSessions returns sessions newest-updated first.
 func (s *Store) ListSessions() ([]*collaboration.Session, error) {
+	// Read both sides of a cross-session transaction at one commit boundary.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.incomplete {
+		return nil, errIncomplete
+	}
 	entries, err := os.ReadDir(s.sessions)
 	if err != nil {
 		return nil, err
@@ -178,7 +189,7 @@ func (s *Store) ListSessions() ([]*collaboration.Session, error) {
 		if !validID(e.Name()) {
 			continue
 		}
-		sess, err := s.GetSession(e.Name())
+		sess, err := s.loadSession(e.Name())
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
@@ -199,6 +210,9 @@ func (s *Store) DeleteSession(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.incomplete {
+		return errIncomplete
+	}
 	if _, err := os.Stat(s.sessionDir(id)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound
@@ -256,9 +270,6 @@ func (s *Store) AppendEvent(e collaboration.TurnEvent) (*collaboration.TurnEvent
 	if e.SessionID == "" {
 		return nil, errors.New("append event: empty session id")
 	}
-	if !s.Exists(e.SessionID) {
-		return nil, ErrNotFound
-	}
 	if e.ID == "" {
 		e.ID = collaboration.NewUUID()
 	}
@@ -267,6 +278,12 @@ func (s *Store) AppendEvent(e collaboration.TurnEvent) (*collaboration.TurnEvent
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.incomplete {
+		return nil, errIncomplete
+	}
+	if !s.Exists(e.SessionID) {
+		return nil, ErrNotFound
+	}
 	if err := appendJSONL(filepath.Join(s.sessionDir(e.SessionID), "events.jsonl"), e); err != nil {
 		return nil, err
 	}
@@ -346,7 +363,11 @@ func writeJSONAtomic(path string, v any) error {
 		os.Remove(name)
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 func readJSON(path string, v any) error {
@@ -398,7 +419,7 @@ func (s *Store) UpdateSession(id string, change func(*collaboration.Session) err
 }
 
 // UpdatePair serializes owner changes and cross-group delivery. Commit the
-// destination first. Retrying an interrupted commit checks the message ID.
+// destination first. An unresolved marker prevents automatic replay.
 func (s *Store) UpdatePair(id, target string, change func(*collaboration.Session, *collaboration.Session) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -433,7 +454,7 @@ func (s *Store) UpdatePair(id, target string, change func(*collaboration.Session
 		if changed {
 			// A small intent marker detects an interrupted pair. There is no WAL
 			// replay or assumption that two independent renames are atomic.
-			if err = writeJSONAtomic(s.pairMarker(), map[string]string{"source": id, "target": target}); err != nil {
+			if err = s.replace(s.pairMarker(), map[string]string{"source": id, "target": target}); err != nil {
 				return err
 			}
 			if err = s.saveLocked(q); err != nil {
@@ -443,7 +464,7 @@ func (s *Store) UpdatePair(id, target string, change func(*collaboration.Session
 	}
 	err = s.saveLocked(p)
 	if err != nil && changed {
-		if restore := writeJSONAtomic(s.metaPath(target), json.RawMessage(before)); restore != nil {
+		if restore := s.replace(s.metaPath(target), json.RawMessage(before)); restore != nil {
 			s.incomplete = true
 			return errors.Join(err, restore)
 		}

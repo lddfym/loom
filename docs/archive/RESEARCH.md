@@ -1,6 +1,8 @@
 # 调研结论
 
-> 原始笔记（含 `path:line` 证据与 UNVERIFIED 标注）在 [`research/`](../research/)：
+> **已归档**　早期技术调研。单二进制、按会话组织批次等结论已被后续架构取代。当前接入方式见[适配器](../implementation/PROVIDERS.md)。 [返回文档索引](../README.md)
+
+> 原始笔记（含 `path:line` 证据与 UNVERIFIED 标注）在 [`research/`](../../research/)：
 > `notes-protocols.md`、`notes-orchestration.md`、`notes-workflow.md`。
 > 本文只保留影响 Loom 设计的结论。
 
@@ -40,7 +42,7 @@
 
 ## 4. Codex 的原生接口
 
-Loom 使用 [App Server](https://developers.openai.com/codex/app-server/) 复用 Thread、控制运行中的 Turn 和采集原生动作。历史核对可通过 `thread/turns/list` 的 full 视图或 `thread/items/list` 读取。Loom 回放读取自己的 Record，避免重读原生历史造成跨轮重复。验证命令见[适配器](PROVIDERS.md)。
+Loom 使用 [App Server](https://developers.openai.com/codex/app-server/) 复用 Thread、控制运行中的 Turn 和采集原生动作。历史核对可通过 `thread/turns/list` 的 full 视图或 `thread/items/list` 读取。Loom 回放读取自己的 Record，避免重读原生历史造成跨轮重复。验证命令见[适配器](../implementation/PROVIDERS.md)。
 
 ## 5. claude-squad / opencode：编排层该拥有什么
 

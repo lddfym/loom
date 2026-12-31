@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 
 	"loom/internal/api/execution"
 	"loom/internal/runtime/storageclient"
@@ -33,14 +34,33 @@ func Files(ctx context.Context, t *protocol.ExecutionRequest, c *storageclient.C
 		return nil, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
-	for _, id := range t.Artifacts {
-		path, err := c.Download(ctx, id, dir, t.ReadGrants[id])
-		if err != nil {
-			cleanup()
-			return nil, err
+	// Each ID is downloaded once, but every occurrence retains its position.
+	paths := make(map[string]string)
+	var prompt strings.Builder
+	for _, block := range t.InputContent() {
+		if block.Type == "text" {
+			prompt.WriteString(block.Text)
+			continue
 		}
-		t.Prompt += "\nAttachment: " + path
+		id := block.Artifact
+		path, ok := paths[id]
+		if !ok {
+			grant := t.ReadGrants[id]
+			if grant == "" {
+				cleanup()
+				return nil, errors.New("missing artifact read grant")
+			}
+			path, err = c.Download(ctx, id, dir, grant)
+			if err != nil {
+				cleanup()
+				return nil, err
+			}
+			paths[id] = path
+		}
+		prompt.WriteString("\nAttachment: " + path + "\n")
 	}
+	t.Prompt = prompt.String()
+	t.Content = nil
 	t.ReadGrants = nil
 	return cleanup, nil
 }

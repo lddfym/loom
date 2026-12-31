@@ -1,8 +1,8 @@
 # Server 与 Runtime 的消息协议
 
-> 本文说明现有实现。重构以[整体架构定稿](ARCHITECTURE-PLAN.md)为准，目标协议扩展见第 8 节，验收见第 11 节。
+> 本文说明现有实现。重构以[整体架构定稿](../design/ARCHITECTURE-PLAN.md)为准，目标协议扩展见第 8 节，验收见第 11 节。
 
-Server 负责群消息、收件人、分工和上下文。它为一次执行尝试分配一个 `id`。一条群消息投给两个助手时会获得两个交互标识。每个交互可接收多次输入，最多产生一份正式回复。Runtime 以同一 `id` 创建一个 Execution，贯穿准备、排队、调用 Harness 和收尾。复用原生会话不会复用交互标识。
+Server 负责群消息、收件人、分工和上下文。它为一次执行尝试分配一个 `id`。一条群消息投给两个助手时会获得两个交互标识。每个交互可接收多次输入，成功时有一个最终 output。Loom 的 Message 拥有独立 ID。执行期间成员可通过已授权的 MCP 操作多次发言，最终输出是否发布由交互策略决定。Runtime 以同一 `id` 创建一个 Execution，贯穿准备、排队、调用 Harness 和收尾。复用原生会话不会复用交互标识。
 
 ## WebSocket
 
@@ -29,9 +29,9 @@ Runtime 主动连接 `/v1/runtime`，携带 `X-Loom-Runtime` 和 Bearer 凭据�
 
 ## 输入和输出
 
-- 每个方向从 0 独立编号。首个 `input` 固定 `snapshot`，可指定 `native_session_id`。附件用 `artifact_id` 引用，下载授权放在 `snapshot.read_grants`。Runtime 准备成功后报告绝对目录 `resolved_cwd`，保留下发快照中的目录原值。
+- 每个方向从 0 独立编号。首个 `input` 固定 `snapshot`，可指定 `native_session_id`。附件用 `artifact_id` 引用，下载授权放在 `snapshot.read_grants`。首帧 `content` 中的文本与附件块保留原有顺序。准备时按 ID 下载一次，在每个文件块所在位置填入本地路径。Runtime 准备成功后报告绝对目录 `resolved_cwd`，保留下发快照中的目录原值。
 - 同一交互的追加只接受文本。Adapter 取走首批输入前按顺序合并，取走后等待原生插话。重发沿用原 `id`、`index` 和内容，跳号或内容冲突会被拒绝。每个位置单独上报。`running` 释放一次下发名额，`delivered` 表示适配器已确认交付，`rejected` 表示明确未交付，`unknown` 表示交付结果待核实。后续输入不能越过未决的原生写入。
-- `delta` 和 `output` 共用输出编号。预览缺帧时停止拼接。只有 `output` 中完整的文本和附件可形成正式回复。空数组表示成功且没有正式回复。工具调用明细经 Recorder 进入 Storage。
+- `delta` 和 `output` 共用输出编号。预览缺帧时停止拼接。终态解析只读取 `output` 中完整的文本和附件。空数组表示本次没有最终正文，已由 MCP 提交的发言仍然有效。工具调用明细经 Recorder 进入 Storage。
 - `record_meta.group` 和 `group_created_at` 用于存储分组与淘汰。首条记录使用 `first`，其余使用 `next`。`member_id` 是群内独立生成的短标识。上游关系使用 `links[].stream_id`。本轮流标识取自交互 `id`，Record 仍按实际观测从 1 独立编号。
 
 ## 撤回、停止与恢复

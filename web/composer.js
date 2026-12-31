@@ -47,7 +47,13 @@ function renderFiles(){
       renderFiles();
     });
     remove.setAttribute('aria-label','移除 '+file.name);
-    chip.append(node('span','',file.name),remove);
+    const position=button('插入',()=>{
+      const text=$('text'), n=i+1+Number(!!$('attachmentURL').value.trim());
+      text.setRangeText('[[file:'+n+']]',text.selectionStart,text.selectionEnd,'end');
+      text.focus();
+    });
+    position.title='按上传顺序编号，链接排第一。改变附件列表后请核对编号';
+    chip.append(node('span','',file.name),position,remove);
     return chip;
   }));
 }

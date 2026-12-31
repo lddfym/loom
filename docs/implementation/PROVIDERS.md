@@ -5,13 +5,13 @@
 
 ## 1. 契约
 
-Server 的执行边界是 `protocol.Executor`。它获取已注册机器的公开清单，下发并发设置，并通过 `Execute(ctx, task, stream)` 请求一次执行。任务含明确的 Harness 名称、目录、模型、提示、授权工具名和可选恢复标识。返回值为 `runtime.Result` 和错误。
+Server 的执行边界是 `protocol.Executor`。它获取已注册机器的公开清单，下发并发设置，并通过 `Execute(ctx, task, stream)` 请求一次执行。任务含明确的 Harness 名称、目录、模型、提示、授权工具名和可选恢复标识。返回值为 `*protocol.Result` 和错误。
 
 执行机的本地适配器实现 `harness.Runner`。Runtime 从 `providers.json` 读取本机命令、环境与 MCP 设置。只有明确开放的配置会进入清单。Worker 持有进程池。支持常驻的会话可多次调用 `Turn`，回收时才调用 `Close`。
 
 ## 2. 能力声明
 
-`Runner.Capabilities()` 返回 `runtime.Capabilities`。机器页面展示适配器能力。Web 可终止一项执行或停止会话内全部工作。插话通过各自的原生控制接口投递。模型变更对尚未下发的工作生效。
+`Runner.Capabilities()` 返回 `resource.Capabilities`。机器页面展示适配器能力。Web 可终止一项执行或停止会话内全部工作。插话通过各自的原生控制接口投递。模型变更对尚未下发的工作生效。
 
 | 字段 | Claude Code | Codex App Server |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Server 的执行边界是 `protocol.Executor`。它获取已注册机器的公�
 
 ## 3. Claude Code 适配器（`internal/runtime/harness/claude`）
 
-适配器使用 Claude Code 的 stream-json 协议。使用其他封装命令时，需要同时支持严格 MCP 配置、工具清单和 PreToolUse 回调。见[执行位置与工具授权](DESIGN.md#12-执行位置与工具授权)。
+适配器使用 Claude Code 的 stream-json 协议。使用其他封装命令时，需要同时支持严格 MCP 配置、工具清单和 PreToolUse 回调。见[执行位置与工具授权](#执行位置与工具授权)。
 
 ### 3.1 进程模型
 
@@ -108,11 +108,11 @@ stderr 保留尾部 2KB，进程异常退出时附在错误里。
 一个 Conversation 独占一个 `codex app-server --stdio` 进程及一个 Thread。不同 Conversation 可在同一调度池并行。进程按需启动，闲置时由调度池回收。
 
 1. 通过 `initialize` 和 `initialized` 握手。读取工作目录的 `config/read`，在 `thread/start` 或 `thread/resume` 设置工作目录、sandbox、开发者指令和 MCP 授权。禁用已有 MCP 服务，若与 Loom 授权同名则拒绝启动，可为该配置指定独立 CODEX_HOME。用 `mcpServerStatus/list` 验证清单。没有人工审批入口时，拒绝交互式审批请求。
-2. 每轮通过 `turn/start` 发送输入、模型和思考强度。RPC ID 关联应答，Thread ID 加 Turn ID 关联通知。先到的通知暂存到确认本轮 ID 后再处理。文本增量走实时展示，完整消息、工具结果和用量走采集。仅最终回答进入对话。
+2. 每轮通过 `turn/start` 发送输入、模型和思考强度。RPC ID 关联应答，Thread ID 加 Turn ID 关联通知。先到的通知暂存到确认本轮 ID 后再处理。文本增量走实时展示，完整消息、工具结果和用量走采集。最终回答由交互策略决定是否发表，已通过工具提交的发言独立保留。
 3. `turn/steer` 使用 expectedTurnId，收到匹配的 turnId 才确认已送达。`turn/interrupt` 指定 threadId 和 turnId，等待该轮 `turn/completed`。五秒内无法确认终态就关闭进程。正常软中断保留原生会话。
 4. `rpc.go` 负责 stdio 传输和生命周期，`codex.go` 负责会话和轮次控制，`events.go` 解析进度、工具结果和用量，`mcp.go` 负责授权。
 
-原生交互按 Execution 采集。Claude Code 从 stream-json 保留 assistant、工具结果、压缩边界与 result。Codex 保留匹配当前轮次的动作、完成消息、用量和终态。握手、审批通信和逐字增量不进记录库。两者均不扫描原生会话文件。采集范围和权限见[存储说明](STORAGE.md)。
+原生交互按 Execution 采集。Claude Code 从 stream-json 保留 assistant、工具结果、压缩边界与 result。Codex 保留匹配当前轮次的动作、完成消息、用量和终态。握手、审批通信和逐字增量不进记录库。两者均不扫描原生会话文件。采集范围和权限见[存储说明](../guides/STORAGE.md)。
 
 本机可用真实 Codex CLI 配合回环模拟模型验证执行、插话、软中断和恢复。
 
@@ -125,7 +125,7 @@ LOOM_TEST_CODEX=1 go test ./internal/runtime/harness/codex -run TestLocalAppServ
 1. **建包** `internal/runtime/harness/<name>/`，实现 `Runner` + `Conversation`。
    不要导入 `collaboration`、`store`、`config`、`web`。
 2. **声明能力**：逐项问“真的支持吗？”，不支持就写 false，并在包注释里写降级后果。
-3. **翻译事件**：把 CLI 的私有 JSON 收敛成 `OnText` / `OnTool` / `runtime.Result`；
+3. **翻译事件**：把 CLI 的私有 JSON 收敛成 `OnText` / `OnTool` / `*protocol.Result`；
    允许采集的交互通过本轮 `Observer.Input` 和 `Observer.Output` 交给 Recorder。
 4. **托管进程**：用 `procutil` 建独立进程组；stdout 扫描 buffer 至少 32MB；
    stderr 保留尾部；`Close` 可重复调用。
@@ -146,13 +146,19 @@ LOOM_TEST_CODEX=1 go test ./internal/runtime/harness/codex -run TestLocalAppServ
 | 中断后进程残留 | 只杀了子进程，没杀进程组 |
 | steer 串到子 agent | 没过滤 `parent_tool_use_id` / `agent_id` |
 
+## 执行位置与工具授权
+
+Server 按 Runtime 注册名选择执行机，再从本机开放清单选择 Harness。指定名称不可用时拒绝执行。启动参数见[选择执行机上的 Harness](../../README.md#选择执行机上的-harness)。
+
+每轮由 Server 确定获准工具名，Runtime 通过 `harness.ResolveMCP` 对照本机配置解析。接入新工具时需要同时检查服务端授权和本机开放范围。Claude 通过严格配置和工具回调检查，Codex 在创建或恢复线程时核对有效配置和工具清单。工具授权与自动批准分开，工作目录、进程和网络权限仍需在执行环境中管理。
+
 ## 群内主动发言
 
 构建使用 Go 1.25 或更高版本。该功能按成员授权，已有配置保持原有文本协作方式。Server 和 Runtime 需要一起更新。
 
 1. 在 Runtime 的 `providers.json` 中，把下方片段合入需要启用的 Claude 或 Codex 配置。保留原有其他服务，重启 Runtime 更新清单。远程 Server 使用受信任的 HTTPS 地址。明文 HTTP 仅用于回环 IP。
 2. Server 启用 `a2a.enabled`，知识目录的 MCP 服务登记 `loom`，给发送成员授权 `loom.send_message`。仅为可信任的执行环境启用自动批准。浏览器免密走查不会授予工具权限。
-3. 输入模板列出本群可联系成员的 ID。工具只接受明确的同群其他 AI 成员。Server 根据执行确定发送者、所在群和权限。每次新操作指定新的 operation_id，网络重试保留原参数。
+3. 输入模板列出本群可联系成员的 ID。可用目标由本轮授权确定，不能投给自己。Server 根据执行确定发送者、所在群和权限。每次新操作指定新的 operation_id，网络重试保留原参数。
 
 ```json
 {
@@ -168,7 +174,7 @@ LOOM_TEST_CODEX=1 go test ./internal/runtime/harness/codex -run TestLocalAppServ
 
 例如 `send_message` 的调用参数为 `{"operation_id":"verify-1","to":["b5"],"text":"请复测登录页。"}`。返回的 `published` 表示发言已保存，`waiting` 表示投递待放行。两者都不能证明对方已经完成工作。重复目标只投递一次。同一轮使用相同操作标识修改参数会失败。
 
-`to: []` 仅发表。可填同群成员 ID，也可由负责人单独填一个本轮授权的直接父群或子群 ID。回执的 `deliveries` 列出提交时逐目标决定，包括待消费、真人可取、离线跳过和待批准。重试返回该次操作的原始决定。向父群发言的额度按父群独立计算。
+`to: []` 仅发表。可填同群成员 ID 和至多一个本轮授权的直接子团队 ID。负责人向父群汇报时单独填写父群 ID。回执的 `deliveries` 列出提交时逐目标决定，包括待消费、真人可取、离线跳过和待批准。重试返回该次操作的原始决定。向父群发言的额度按父群独立计算。
 
 最终文本中的点名不会再次触发投递。返回 `[[silent]]` 可免发最终文本，已发布的文件仍保留。普通最终答复会另发一条消息。
 

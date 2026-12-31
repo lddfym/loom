@@ -173,10 +173,10 @@ func TestInvalidWorkflowPreservesSelection(t *testing.T) {
 
 	sess := h.newSession(t, p.name)
 
-	if err := h.eng.SetWorkflow(sess.ID, "review"); err != nil {
+	if err := h.eng.SetMemberWorkflow(sess.ID, "main", "review"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.eng.SetWorkflow(sess.ID, "missing"); err == nil {
+	if err := h.eng.SetMemberWorkflow(sess.ID, "main", "missing"); err == nil {
 		t.Fatal("accepted an unknown workflow")
 	}
 	res, err := h.eng.Ask(context.Background(), sess.ID, "check", collaboration.AskOptions{})
@@ -457,5 +457,66 @@ func TestInterruptKeepsPriorResumeID(t *testing.T) {
 	}
 	if p.tasks[1].ResumeID != "native-dev-1" {
 		t.Fatal("lost native session")
+	}
+}
+
+func TestMemberWorkflowIndependence(t *testing.T) {
+	p := &fakeProvider{name: "dev", respond: func(string, string) string { return "ok" }}
+	h := newHarness(t, p)
+	defer h.eng.Close()
+	s := h.newSession(t, p.name)
+	reviewOK(t, h.eng.SetMemberWorkflow(s.ID, "reviewer", "review"))
+	for name, want := range map[string]string{"main": "default", "reviewer": "review"} {
+		out, err := h.eng.Ask(context.Background(), s.ID, "check", collaboration.AskOptions{Agent: name})
+		reviewOK(t, err)
+		if out.Workflow != want {
+			t.Fatalf("%s got %s", name, out.Workflow)
+		}
+	}
+	s, err := h.eng.GetSession(s.ID)
+	reviewOK(t, err)
+	data, err := json.Marshal(s)
+	reviewOK(t, err)
+	var doc map[string]json.RawMessage
+	reviewOK(t, json.Unmarshal(data, &doc))
+	if doc["workflow"] != nil || doc["goal"] != nil {
+		t.Fatal("execution or task state leaked into session")
+	}
+}
+
+func TestQuotedBlocksUseCanonicalOffsets(t *testing.T) {
+	p := &fakeProvider{name: "dev", respond: func(string, string) string { return "ok" }}
+	h := newHarness(t, p)
+	defer h.eng.Close()
+	s := h.newSession(t, p.name)
+	reviewOK(t, h.eng.Post(s.ID, "私🙂有[[file:2]]尾巴[[file:1]]", "first", "second"))
+	for _, bad := range []string{"[[#1:0:1:5]]", "[[#1:0:0:0]]", "[[#1:1:1:2]]", "[[file:2]]", "[[file:1]][[file:1]]"} {
+		if h.eng.Post(s.ID, bad, "first") == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	_, err := h.eng.Ask(context.Background(), s.ID, "check [[#1:0:1:2]] and [[#1:2:0:1]]", collaboration.AskOptions{})
+	reviewOK(t, err)
+	task := p.tasks[0]
+	if len(task.Artifacts) > 0 || !strings.Contains(task.Prompt, "[引用 #1] 🙂") || !strings.Contains(task.Prompt, "[引用 #1] 尾") || strings.Contains(task.Prompt, "私") || strings.Contains(task.Prompt, "巴") {
+		t.Fatal(task.Prompt, task.Artifacts)
+	}
+	_, err = h.eng.Ask(context.Background(), s.ID, "read [[#1]]", collaboration.AskOptions{})
+	reviewOK(t, err)
+	blocks := protocol.Input(p.tasks[1]).Content
+	if len(blocks) != 5 || !strings.HasSuffix(blocks[0].Text, "私🙂有") || blocks[1].Artifact != "second" || blocks[2].Text != "尾巴" || blocks[3].Artifact != "first" || !strings.Contains(blocks[4].Text, "read [[#1]]") {
+		t.Fatal(blocks)
+	}
+	if strings.Join(p.tasks[1].Artifacts, ",") != "second,first" {
+		t.Fatal(p.tasks[1].Artifacts)
+	}
+	current, err := h.eng.GetSession(s.ID)
+	reviewOK(t, err)
+	orig := current.History[0]
+	if len(orig.Content) != 4 || orig.Content[0].Text != "私🙂有" || orig.Content[1].Artifact != "second" || orig.Content[2].Text != "尾巴" || orig.Content[3].Artifact != "first" {
+		t.Fatal(orig)
+	}
+	if h.eng.Withdraw(s.ID, orig.ID) == nil {
+		t.Fatal("withdrew referenced source")
 	}
 }

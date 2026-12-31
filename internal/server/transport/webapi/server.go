@@ -12,6 +12,7 @@ import (
 
 	"loom/internal/server/collaboration"
 	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/human"
 	"loom/internal/server/collaboration/session"
 	"loom/internal/server/collaboration/trigger"
 	"loom/internal/server/knowledge"
@@ -56,7 +57,11 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.action(strings.TrimPrefix(r.URL.Path, "/api/"), in)
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		status := http.StatusBadRequest
+		if errors.Is(err, session.ErrConflict) {
+			status = http.StatusConflict
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -64,6 +69,7 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type request struct {
+	Mentions                                                         map[string]string
 	Handoff, PublishOnly, NewTurn, Risk                              bool
 	MemberID                                                         string
 	Policy                                                           session.Policy
@@ -132,7 +138,7 @@ func (s *server) action(action string, in request) (any, error) {
 	case "usage":
 		return e.Events(in.ID)
 	case "child":
-		return e.NewChild(in.ID, in.Settings, in.Cwd, in.Workflow)
+		return e.NewChild(in.ID, in.Settings, in.Text, in.Cwd, in.Workflow)
 	case "accept":
 		session, err := e.GetSession(in.ID)
 		if err != nil {
@@ -160,10 +166,9 @@ func (s *server) action(action string, in request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if in.PublishOnly {
-			return true, s.engine.Post(in.ID, in.Text, ids...)
-		}
-		return true, s.engine.Send(in.ID, in.Agent, in.Text, in.NewTurn, ids...)
+		return true, s.engine.SubmitDraft(in.ID, human.Draft{
+			Agent: in.Agent, Text: in.Text, NewTurn: in.NewTurn, PublishOnly: in.PublishOnly, Artifacts: ids, Mentions: in.Mentions,
+		})
 	case "interrupt":
 		return true, s.engine.Interrupt(in.ID, in.ExecutionID)
 	case "member":
@@ -191,7 +196,7 @@ func (s *server) action(action string, in request) (any, error) {
 	case "rename":
 		return true, e.RenameSession(in.ID, in.Text)
 	case "workflow":
-		return true, e.SetWorkflow(in.ID, in.Workflow)
+		return true, e.SetMemberWorkflow(in.ID, in.Agent, in.Workflow)
 	}
 	return nil, errors.New("unknown action")
 }

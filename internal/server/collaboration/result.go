@@ -3,7 +3,6 @@ package collaboration
 import (
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"loom/internal/api/execution"
@@ -12,23 +11,40 @@ import (
 	"loom/internal/server/collaboration/member/ai/execution"
 )
 
+// Decode only against the immutable contract selected at admission.
+func (e *Workspace) decodeResult(x *execution.Execution, out *TurnResult) *ai.Final {
+	config := x.Config
+	if out == nil || config == nil {
+		return nil
+	}
+	policy := e.interactions[config.Interaction]
+	if policy == nil {
+		return nil
+	}
+	final := policy.Decode(out.Text, slices.Contains(config.Tools, ai.SendPermission))
+	if config.Coordination != "" && e.cfg.A2A.Enabled {
+		coordinator := e.coordinators[config.Coordination]
+		if coordinator == nil {
+			final.Invalid = errors.New("本次执行的协作策略不可用")
+		} else {
+			final.Coordinate(coordinator, x)
+		}
+	}
+	return &final
+}
+
 // Live and recovered results use the same transaction. Never acknowledge
 // the result before the reply, routing decisions and input facts are saved.
-func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) {
+func (e *Workspace) commitResult(w *work, out *TurnResult, final *ai.Final) (int, string, error) {
 	x := &w.Execution
 	added := 0
 	catalog, loadErr := e.Catalog()
 	if loadErr != nil {
 		return 0, "", loadErr
 	}
-	var final ai.Final
 	target := ""
-	matches := x.Config != nil && x.Config.Interaction == e.interaction.ID()
-	if out != nil && matches {
-		final = e.interaction.Decode(out.Text, slices.Contains(x.Config.Tools, ai.SendPermission))
-		if final.Syntax != nil {
-			target = final.Syntax.Group
-		}
+	if final != nil && final.Invalid == nil && x.Config != nil && x.Config.AllowsGroup(final.Group) {
+		target = final.Group
 	}
 	sent := false
 	err := e.store.UpdatePair(w.session, target, func(p, q *Session) error {
@@ -77,22 +93,22 @@ func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) 
 		if out == nil || x.State != "completed" {
 			return nil
 		}
-		if strings.TrimSpace(out.Text) == "" && len(out.Outputs) == 0 {
-			x.Error = "未产生正式回复"
-			return p.replace(*x)
-		}
-		if !matches {
+		if final == nil {
 			x.Error = "交互策略已改变，无法按原规则发布最终答复"
 			return p.replace(*x)
 		}
-		if final.Text == "" && len(out.Outputs) == 0 {
+		if final.Text() == "" && len(out.Outputs) == 0 {
+			if final.Invalid != nil {
+				x.Error = final.Invalid.Error()
+				return p.replace(*x)
+			}
 			return nil
 		}
 		if !p.currentMember(x) {
 			x.Error = "成员身份或上下文已失效"
 			return p.replace(*x)
 		}
-		pending, forwarded := e.publishReply(p, q, w, out, final, catalog)
+		pending, forwarded := e.publishReply(p, q, w, out, *final, catalog)
 		added += pending
 		sent = forwarded
 		return p.replace(*x)
@@ -104,8 +120,8 @@ func (e *Workspace) commitResult(w *work, out *TurnResult) (int, string, error) 
 }
 
 // Only committed effects may wake another session.
-func (s *Scheduler) handleResult(w *work, out *TurnResult) (int, error) {
-	added, target, err := s.workspace.commitResult(w, out)
+func (s *Scheduler) handleResult(w *work, out *TurnResult, final *ai.Final) (int, error) {
+	added, target, err := s.workspace.commitResult(w, out, final)
 	if target != "" {
 		s.pump(target)
 	}
@@ -134,7 +150,7 @@ func needsReview(x execution.Execution) bool {
 	}
 	return false
 }
-func (s *Scheduler) finish(w *work, out *TurnResult, err error) {
+func (s *Scheduler) finish(w *work, out *TurnResult, final *ai.Final, err error) {
 	s.release(w)
 	r := s.run(w.session)
 	b := w.batch
@@ -165,7 +181,7 @@ func (s *Scheduler) finish(w *work, out *TurnResult, err error) {
 			}
 		}
 	}
-	added, saveErr := s.handleResult(w, out)
+	added, saveErr := s.handleResult(w, out, final)
 	if added > 0 && errors.Is(err, protocol.ErrNativeSessionUnavailable) {
 		err = nil
 	}
@@ -182,7 +198,6 @@ func (s *Scheduler) finish(w *work, out *TurnResult, err error) {
 				ep.Acknowledge(w.ID)
 			}
 		}
-		b.count += added
 	}
 	w.text.Reset()
 	r.Agents[w.Agent] = w.progress()
@@ -193,5 +208,5 @@ func (s *Scheduler) finish(w *work, out *TurnResult, err error) {
 		b.replies = append(b.replies, Delegation{From: w.From, To: w.Agent, Text: out.Text, Depth: w.Depth})
 		out = nil
 	}
-	s.complete(b, w.RequestID, out, err)
+	b.recordResult(out, err)
 }

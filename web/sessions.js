@@ -23,7 +23,7 @@ function renderSession(s){
     controls.push(button('子会话 '+count+'/'+children.length,()=>{
       begin('子会话',false);
       for(const c of children){
-        const row=button(c.title||c.goal||'未命名会话',()=>{editor.close();selectSession(c.id);});
+        const row=button(c.title||'未命名会话',()=>{editor.close();selectSession(c.id);});
         row.className='childRow';
         row.append(node('small','',sessionSummary(c)));
         fields.append(row);
@@ -32,14 +32,9 @@ function renderSession(s){
   }
   if(s.owner&&s.status==='active'&&!data.run?.Active){
     controls.push(button('交给负责人',()=>{
-      if(!$('text').value.trim())$('text').value='@'+s.owner+' 请按会话目标和验收条件继续工作。';
+      if(!$('text').value.trim())$('text').value='@'+s.owner+' 请按已讨论的内容和验收条件继续工作。';
       $('text').focus();
     }));
-  }
-  if(s.goal){
-    const summary=node('small','goal',s.goal);
-    summary.title=s.goal;
-    controls.push(summary);
   }
   bar.replaceChildren(...controls);
 }
@@ -49,17 +44,17 @@ function sessionEditor(child){
   const closed=s.status==='closed';
   begin(child?'新建子会话':'会话详情',!closed);
   if(closed){
-    detail(sessionSummary(s),s.goal||'未设置目标');
+    detail(sessionSummary(s),s.title||'未命名会话');
     detail('业务与条件',[s.business,s.conditions].filter(Boolean).join(' · ')||'未指定');
     detail('验收条件',s.acceptance||'未指定');
     detail('结果',s.result||'未提交结果');
-    fields.append(button('重新打开',()=>save('session',{id:s.id,settings:{owner:s.owner,status:'active',goal:s.goal,acceptance:s.acceptance,business:s.business,conditions:s.conditions,result:s.result,budget:s.budget}})));
+    fields.append(button('重新打开',()=>save('session',{id:s.id,settings:{owner:s.owner,status:'active',acceptance:s.acceptance,business:s.business,conditions:s.conditions,result:s.result,budget:s.budget}})));
     if(s.result&&!s.accepted)fields.append(button('确认验收',()=>{
       if(confirm('确认已核对并接受该结果？'))save('accept',{id:s.id});
     }));
     return;
   }
-  const goal=field('goal','目标',s.goal,'textarea','可选，直接讨论时留空');
+  const childTitle=child&&field('childTitle','子会话名称','','text');
   const owner=field('owner','负责人',s.owner,[['','默认负责人为 @'+session.default_agent],...data.agents.map(a=>[a.Name,'@'+a.Name])]);
   const acceptance=field('acceptance','验收条件',s.acceptance,'textarea');
   const business=field('business','业务',s.business,'text','用于匹配个人经验');
@@ -69,7 +64,7 @@ function sessionEditor(child){
   info('本会话已用 '+budget.min+' 次。0 表示关闭，技能、工具和模型仍需授权。');
   let status,result,dir,wf,accept,handoff;
   if(child){
-    info('沿用成员和执行配置，对话独立。请在目标里写明必要背景，创建后在子会话发起工作。');
+    info('沿用成员和执行配置，对话独立。创建后在子会话发消息说明目标和必要背景。');
     dir=field('childPath','负责人或默认助手的工作目录');
     owner.onchange=()=>{
       const name=owner.value||session.default_agent;
@@ -79,7 +74,7 @@ function sessionEditor(child){
       directoryHint(dir,agent&&binding(agent).spec,inherited);
     };
     owner.onchange();
-    wf=field('childWorkflow','工作流','default',data.workflows.map(w=>[w,w==='none'?'无工作流':w]));
+    wf=field('childWorkflow','负责人工作流','default',data.workflows.map(w=>[w,w==='none'?'无工作流':w]));
   }else{
     handoff=field('handoff','将原负责人任内的收发记录用于新负责人的上下文重建（含项目群往来）','','checkbox');
     owner.onchange=()=>{
@@ -100,11 +95,11 @@ function sessionEditor(child){
     info('关闭会话将停用现有计划。跨群汇报请由负责人明确发送给目标群。');
   }
   submit(async()=>{
-    const settings={business:business.value.trim(),conditions:conditions.value.trim(),budget:Number(budget.value),goal:goal.value,owner:owner.value,acceptance:acceptance.value,status:status?.value,result:result?.value,accepted:accept?.checked};
+    const settings={business:business.value.trim(),conditions:conditions.value.trim(),budget:Number(budget.value),owner:owner.value,acceptance:acceptance.value,status:status?.value,result:result?.value,accepted:accept?.checked};
     if(!child)return save('session',{id:s.id,settings,handoff:handoff.checked});
     $('save').disabled=true;
     try{
-      const created=await request('child',{id:session.id,settings,cwd:dir.value.trim(),workflow:wf.value});
+      const created=await request('child',{id:session.id,text:childTitle.value.trim(),settings,cwd:dir.value.trim(),workflow:wf.value});
       editor.close();selectSession(created.id);
     }catch(e){$('editError').textContent=e.message;}
     finally{$('save').disabled=false;}
@@ -159,10 +154,17 @@ function policyEditor(s){
   const recent=field('recentLimit','附带最近群消息数',s.policy.recent_history_limit,'number');
   limit.min=1;grace.min=0;grace.max=86400;recent.min=0;recent.max=100;
   for(const el of [limit,grace,recent])el.required=true;
+  const choices=data.policies;
+  const variants=(ids,def)=>[['','跟随默认 · '+def],...ids.map(k=>[k,k])];
+  const interaction=field('interactionPolicy','交互策略',s.policy.interaction||'',variants(choices.Interactions,choices.DefaultInteraction));
+  const selection=field('contextSelection','背景选择策略',s.policy.context_selection||'',variants(choices.Selections,choices.DefaultSelection));
+  const coordination=field('coordinationPolicy','协作策略',s.policy.coordination||'',[['','仅按明确指定的收件人投递'],...(choices.Coordinations||[]).map(k=>[k,choices.CoordinationHelp[k]+" · "+k])]);
+  info('协作策略仅补充本群答复的默认收件人，自动投递仍受额度限制。');
+  info('交互策略决定模型输入、工具参数和输出解析。背景策略只选择允许附带的历史，条数为 0 时关闭。');
   const defaults=data.policyDefaults;
   info('默认值为自主投递 '+defaults.max_auto_deliveries+' 次、宽限 '+defaults.offline_grace_seconds+' 秒、附带群消息 '+defaults.recent_history_limit+' 条。'+(depth?'群深度默认 '+defaults.max_session_depth+' 层，适用于整个群层级。':'群深度由根群设置。'));
   info('保存后用于后续决策。调高上限不会放行旧消息。宽限期后跳过离线收件，上线后可手动重投。');
-  submit(()=>save('policy',{id:s.id,policy:{max_session_depth:depth?Number(depth.value):s.policy.max_session_depth,max_auto_deliveries:Number(limit.value),offline_grace_seconds:Number(grace.value),recent_history_limit:Number(recent.value)}}));
+  submit(()=>save('policy',{id:s.id,policy:{revision:s.policy.revision,coordination:coordination.value,interaction:interaction.value,context_selection:selection.value,max_session_depth:depth?Number(depth.value):s.policy.max_session_depth,max_auto_deliveries:Number(limit.value),offline_grace_seconds:Number(grace.value),recent_history_limit:Number(recent.value)}}));
 }
 
 function triggerEditor(s){

@@ -8,8 +8,7 @@ import (
 func references(s *Session, c Catalog, profile Agent, query string) (*Experience, []knowledge.Evidence) {
 	facts := map[string]string{}
 	var experience *Experience
-	if s.Goal != "" || s.Business != "" || s.Conditions != "" {
-		query += " " + s.Goal
+	if s.Business != "" || s.Conditions != "" {
 		facts, _ = knowledge.Conditions(s.Conditions)
 		if s.Business != "" {
 			facts["业务"] = s.Business

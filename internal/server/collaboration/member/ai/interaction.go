@@ -1,7 +1,9 @@
 package ai
 
 import (
+	"loom/internal/api/execution"
 	"loom/internal/server/collaboration/member"
+	"loom/internal/server/collaboration/member/ai/execution"
 	"loom/internal/server/collaboration/messaging"
 	"loom/internal/server/collaboration/session"
 	"loom/internal/server/knowledge"
@@ -41,34 +43,44 @@ type PromptInput struct {
 	Experience              *knowledge.Experience
 	Evidence                []knowledge.Evidence
 	History                 []HistoryEntry
-	Input                   string
+	Input                   []protocol.Block
 }
 
 type Prompt struct {
-	System, Input string
-	HistoryCount  int
+	System       string
+	Input        []protocol.Block
+	HistoryCount int
 }
 
 type Invitation struct{ Name, Profile string }
 
-// A nil Syntax makes the final answer literal. Only the server resolves
-// addresses, checks grants and commits the resulting actions.
+// The zero value requests no final publication. The member resolves the
+// draft against the current roster and the frozen execution scope.
 type Final struct {
-	Invalid     error
+	member.Draft
 	Invitations []Invitation
-	Selection   string
-	Text        string
-	Syntax      *member.Parsed
+	Selection   *execution.Selection
+}
+
+// The policy defines the argument type. Only the authenticated adapter can
+// turn the resulting command into a publication.
+type SendTool struct {
+	Description  string
+	NewArguments func() SendArguments
+}
+
+type SendArguments interface {
+	Command() (Send, error)
 }
 
 // The same policy prepares first inputs, supplements and recovery and
 // interprets the result. A different ID invalidates a native binding.
 type Interaction interface {
 	ID() string
-	Render(PromptData) string
+	Render(PromptData) []protocol.Block
 	Build(PromptInput) (Prompt, error)
 	Decode(text string, tool bool) Final
-	SendDescription() string
+	SendTool() *SendTool
 }
 
 // Options are candidates for a temporary selection, never active grants.

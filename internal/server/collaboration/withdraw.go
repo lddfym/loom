@@ -2,12 +2,30 @@ package collaboration
 
 import (
 	"errors"
+	"loom/internal/server/collaboration/messaging"
+	"slices"
 
 	"time"
 )
 
 func (s *Engine) Withdraw(id, mid string) error {
-	return s.change(id, func(p *Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.GetSession(id)
+	if err != nil {
+		return err
+	}
+	var group string
+	// Team-addressed statements cannot contain references. A withdrawal
+	// cascade can therefore involve at most this one remote inbox.
+	if m := current.Message(mid); m != nil && m.Sender == current.HumanID {
+		for _, b := range m.Content {
+			if b.Type == "group" {
+				group = b.Group
+			}
+		}
+	}
+	err = s.store.UpdatePair(id, group, func(p, q *Session) error {
 		if p.Message(mid) == nil || p.Closed() {
 			return errors.New("消息不存在或已关闭")
 		}
@@ -19,8 +37,26 @@ func (s *Engine) Withdraw(id, mid string) error {
 				}
 			}
 		}
+		if group != "" {
+			if q == nil || q.ParentID != id {
+				return errors.New("无法核对团队收件")
+			}
+			for _, d := range q.Deliveries {
+				if d.MessageID == mid && d.Attempt != "" {
+					return errors.New("团队收件已提交")
+				}
+			}
+			q.Deliveries = slices.DeleteFunc(q.Deliveries, func(d messaging.Delivery) bool { return d.MessageID == mid && d.Origin == id })
+		}
 		return p.Ledger.Withdraw(mid, p.HumanID, protected)
 	})
+	if err == nil {
+		s.pump(id)
+		if group != "" {
+			s.pump(group)
+		}
+	}
+	return err
 }
 
 func (s *Engine) DeliveryAction(id, mid, member, action string, risk bool) error {
@@ -38,7 +74,7 @@ func (s *Engine) DeliveryAction(id, mid, member, action string, risk bool) error
 			d.Reason = "manual"
 		case "redeliver":
 			a := p.Agents[d.Agent]
-			if a.Offline || p.timedOut(a, time.Now()) {
+			if a.IsOffline(time.Now()) {
 				return errors.New("成员未上线")
 			}
 			if d.State == "unknown" && risk {
@@ -105,7 +141,6 @@ func (s *Engine) Decide(id, mid string, allow bool) error {
 			if m == nil {
 				return errors.New("原消息已不存在")
 			}
-			p.AutoCount = 0
 			if _, err := p.applyPlan(q, *m, a); err != nil {
 				return err
 			}
@@ -117,9 +152,8 @@ func (s *Engine) Decide(id, mid string, allow bool) error {
 	if err == nil && allow {
 		if group != "" {
 			s.pump(group)
-		} else {
-			s.pump(id)
 		}
+		s.pump(id)
 	}
 	return err
 }

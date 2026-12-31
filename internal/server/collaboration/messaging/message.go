@@ -1,15 +1,24 @@
 // Package messaging maintains the durable communication facts for a session.
 package messaging
 
-import "time"
+import (
+	"errors"
+	"strings"
+	"time"
+)
 
 type Block struct {
-	Group     string `json:"session_id,omitempty"`
-	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	MemberID  string `json:"member_id,omitempty"`
-	MessageID string `json:"message_id,omitempty"`
-	Artifact  string `json:"artifact_id,omitempty"`
+	// Reference range in Unicode code points within a single canonical text block.
+	// Omitted coordinates refer to the complete message.
+	SourceBlock int    `json:"source_block,omitempty"`
+	Start       int    `json:"start,omitempty"`
+	End         int    `json:"end,omitempty"`
+	Group       string `json:"session_id,omitempty"`
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	MemberID    string `json:"member_id,omitempty"`
+	MessageID   string `json:"message_id,omitempty"`
+	Artifact    string `json:"artifact_id,omitempty"`
 }
 
 // Message is a published statement. Delivery progress lives outside it.
@@ -45,6 +54,19 @@ type Message struct {
 	Ts        time.Time `json:"ts"`
 }
 
+// Text is a projection for search and plain-text readers. Every publication
+// path must agree with the ordered blocks used for quotes and rendering.
+func (m Message) ValidateContent() error {
+	var body strings.Builder
+	for _, part := range m.Content {
+		body.WriteString(part.Text)
+	}
+	if body.String() != m.Text {
+		return errors.New("消息正文与内容块不一致")
+	}
+	return nil
+}
+
 func (m Message) Artifacts() []string {
 	var ids []string
 	for _, b := range m.Content {
@@ -53,4 +75,24 @@ func (m Message) Artifacts() []string {
 		}
 	}
 	return ids
+}
+
+// Excerpt never rewrites stored content or includes unrelated blocks in a selection.
+func (m Message) Excerpt(ref Block) (Message, error) {
+	if ref.Type != "reference" || ref.MessageID != m.ID {
+		return Message{}, errors.New("引用目标无效")
+	}
+	if ref.SourceBlock == 0 && ref.Start == 0 && ref.End == 0 {
+		return m, nil
+	}
+	if ref.SourceBlock < 0 || ref.SourceBlock >= len(m.Content) || m.Content[ref.SourceBlock].Type != "text" || ref.Start < 0 || ref.End <= ref.Start {
+		return Message{}, errors.New("引用选区无效")
+	}
+	text := []rune(m.Content[ref.SourceBlock].Text)
+	if ref.End > len(text) {
+		return Message{}, errors.New("引用选区越界")
+	}
+	m.Text = string(text[ref.Start:ref.End])
+	m.Content = []Block{{Type: "text", Text: m.Text}}
+	return m, nil
 }

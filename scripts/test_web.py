@@ -270,6 +270,14 @@ def empty_workspace(p, home):
     notice = p.locator("#messages article").filter(has_text="notice only")
     expect(notice).to_have_count(1)
     expect(notice.locator(".receipt")).to_have_count(0)
+    notice.locator(".body span[data-block]").last.evaluate("""el => {
+      const r=document.createRange(), t=el.firstChild, i=t.data.indexOf("only");
+      r.setStart(t,i);r.setEnd(t,i+4);
+      window.getSelection().removeAllRanges(); window.getSelection().addRange(r);
+    }""")
+    notice.locator(".by button").first.click()
+    assert ":1:8:12]]" in p.input_value("#text"), p.input_value("#text")
+    p.fill("#text","")
     p.select_option("#trace", ":human")
     expect(p.locator("#messages")).to_contain_text("暂时没有发给我的消息")
     p.select_option("#trace", "")
@@ -329,10 +337,10 @@ def check(p, home):
     click("#save")
     expect(p.locator("#sessions")).to_contain_text("#sample")
     click(".sessionBadge")
-    fill("#goal", "working")
+    fill("#acceptance", "working")
     p.select_option("#owner", "main")
     click("#save")
-    expect(p.locator("#sessionBar")).to_contain_text("working")
+    expect(p.locator("#sessionBar")).to_contain_text("@main")
     p.select_option("#tool", "claude")
     fill("#model", "demo")
     p.select_option("#effort", "high")
@@ -375,7 +383,7 @@ def check(p, home):
     expect(p.locator("#title")).to_have_text("renamed")
     click("text=＋ 子会话")
     expect(p.locator("#childPath")).to_have_attribute("placeholder", "@main · .")
-    fill("#goal", "child-test")
+    fill("#childTitle", "child-test")
     click("#save")
     expect(p.locator("#title")).to_have_text("child-test")
     click("text=↖ 父会话")
@@ -476,12 +484,15 @@ def check(p, home):
     click("#mention")
     click("#choices button:first-child")
     expect(p.locator("#text")).to_have_value("@main ")
-    fill("#text", "file check")
+    fill("#text", "@main file check")
     p.set_input_files(
         "#attachments", {"name": "demo.txt", "mimeType": "text/plain", "buffer": b"example"}
     )
+    p.locator("#fileList").get_by_text("插入",exact=True).click()
+    expect(p.locator("#text")).to_have_value("@main file check[[file:1]]")
     click("#send")
     expect(p.locator("#messages .body").get_by_text("demo reply")).to_have_count(3)
+    expect(p.locator("#messages")).to_contain_text("〔附件 ")
     expect(p.locator("#messages .execution").last).to_contain_text("demo · low")
     p.locator("#messages .execution button").last.click()
     with p.expect_download():
@@ -489,11 +500,23 @@ def check(p, home):
     click("#dismiss")
     click("text=协作设置")
     expect(p.locator("#autoLimit")).to_have_value("30")
+    old_policy = p.evaluate("({id, policy:data.session.policy})")
+    p.select_option("#coordinationPolicy","owner/v1")
+    p.select_option("#interactionPolicy","text/v1")
+    p.select_option("#contextSelection","same-sender/v1")
     fill("#autoLimit", "7")
     click("#save")
     expect(p.locator("#editor")).to_be_hidden()
     click("text=协作设置")
+    conflict = p.evaluate("""async payload => {
+        try { await request("policy", payload); return 200 }
+        catch (error) { return error.status }
+    }""", old_policy)
+    assert conflict == 409, conflict
     expect(p.locator("#autoLimit")).to_have_value("7")
+    expect(p.locator("#coordinationPolicy")).to_have_value("owner/v1")
+    expect(p.locator("#interactionPolicy")).to_have_value("text/v1")
+    expect(p.locator("#contextSelection")).to_have_value("same-sender/v1")
     click("#dismiss")
     click("text=定时消息")
     fill("#scheduledText", "future")

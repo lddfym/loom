@@ -13,6 +13,7 @@ import (
 	"loom/internal/api/execution"
 	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/collaboration/member/ai/execution"
+	"loom/internal/server/collaboration/member/human"
 )
 
 type AskOptions struct{ Agent string }
@@ -45,8 +46,11 @@ type Delegation struct {
 // Ask is the synchronous entry to the same scheduler used by the web API.
 func (e *Engine) Ask(ctx context.Context, id, prompt string, opts AskOptions) (*TurnResult, error) {
 	s := e.Scheduler
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer func() { stop(); cancel() }()
 	s.mu.Lock()
-	b, err := e.submit(ctx, submission{NewTurn: true, ID: id, Text: prompt, Agent: opts.Agent}, true)
+	b, err := e.submit(ctx, id, human.Draft{NewTurn: true, Text: prompt, Agent: opts.Agent}, true)
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -55,9 +59,19 @@ func (e *Engine) Ask(ctx context.Context, id, prompt string, opts AskOptions) (*
 	case <-b.done:
 	case <-ctx.Done():
 		s.mu.Lock()
-		s.pump(id)
+		if s.batches[b.request] == b {
+			err = s.workspace.store.UpdateSession(id, func(p *Session) error {
+				for _, d := range p.pending() {
+					if m := p.Message(d.MessageID); m != nil && m.RequestID == b.request {
+						d.State, d.Reason = "skipped", "cancelled"
+					}
+				}
+				return nil
+			})
+			s.pump(id)
+		}
 		s.mu.Unlock()
-		<-b.done
+		return nil, errors.Join(ctx.Err(), err)
 	}
 	return b.primary, b.err
 }
@@ -73,7 +87,6 @@ func (sc *Scheduler) runTurn(ctx context.Context, s *Session, w *work, j executi
 		sc.mu.Unlock()
 		defer func() { sc.mu.Lock(); w.grant = ""; sc.mu.Unlock() }()
 	}
-	task.Artifacts = j.Artifacts
 	meta := map[string]any{"source": "loom", "version": 2}
 	next, _ := json.Marshal(meta)
 	meta["agent_id"] = j.Agent
@@ -105,7 +118,7 @@ func (sc *Scheduler) runTurn(ctx context.Context, s *Session, w *work, j executi
 		return sc.markRunning(w)
 	}
 	start := time.Now()
-	event := TurnEvent{Type: "turn.start", ExecutionID: w.ID, RequestID: id, Agent: j.Agent, Provider: th.Provider, Model: task.Model, Workflow: s.Workflow,
+	event := TurnEvent{Type: "turn.start", ExecutionID: w.ID, RequestID: id, Agent: j.Agent, Provider: th.Provider, Model: task.Model, Workflow: w.Config.Workflow,
 		Detail: fmt.Sprintf("depth=%d handoff_msgs=%d kind=%s", j.Depth, plan.handoffCount, j.Kind)}
 	e.event(s.ID, event)
 	defer func() {
@@ -190,7 +203,7 @@ func (sc *Scheduler) runTurn(ctx context.Context, s *Session, w *work, j executi
 	th.Model = task.Model
 	w.thread = th
 	out = &TurnResult{Outputs: res.Artifacts, RequestID: id, SessionID: s.ID, Agent: j.Agent, Provider: th.Provider, Model: task.Model,
-		Workflow: s.Workflow, Text: text, NativeID: th.NativeID, Usage: res.Usage, Handoff: plan.handoffCount > 0,
+		Workflow: w.Config.Workflow, Text: text, NativeID: th.NativeID, Usage: res.Usage, Handoff: plan.handoffCount > 0,
 		Interrupted: kind == "interrupted", IsError: kind == "error"}
 	return out, runErr
 }

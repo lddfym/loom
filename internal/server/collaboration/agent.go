@@ -1,6 +1,7 @@
 package collaboration
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -276,8 +277,9 @@ func (e *Workspace) bind(s *Session, c Catalog, name string, a ai.Binding, creat
 	if create && len(s.Agents) >= s.MaxAgents {
 		return fmt.Errorf("创建 @%s 失败，会话人数已达上限 %d", name, s.MaxAgents)
 	}
+	a.Workflow = old.Workflow
 	a.ClearedThrough = old.ClearedThrough
-	a.ID, a.Epoch, a.Offline, a.Unavailable = old.ID, old.Epoch, old.Offline, old.Unavailable
+	a.ID, a.Epoch, a.Offline, a.OfflineAt = old.ID, old.Epoch, old.Offline, old.OfflineAt
 	if create {
 		a.ID = s.NewMemberID()
 		a.Epoch = 1
@@ -297,6 +299,9 @@ func (e *Workspace) bind(s *Session, c Catalog, name string, a ai.Binding, creat
 		return err
 	}
 	machine := e.resolveDefaults(a, profile).Provider
+	if !create && machine != e.resolveDefaults(old, c.Agents[old.Profile]).Provider {
+		a.OfflineAt = nil
+	}
 	if a.Cwd != "" {
 		a.Provider = machine
 	}
@@ -313,4 +318,102 @@ func (e *Workspace) bind(s *Session, c Catalog, name string, a ai.Binding, creat
 	}
 	s.Agents[name] = a
 	return nil
+}
+
+// Clearing the model restores inheritance. A machine change invalidates local selectors.
+func (e *Engine) SwitchProvider(id, agent, name, harness, model, effort string) error {
+	if e.providers[name] == nil {
+		return unknownMachine(name)
+	}
+
+	e.Scheduler.mu.Lock()
+	defer e.Scheduler.mu.Unlock()
+	var previous string
+	err := e.store.UpdateSession(id, func(s *Session) error {
+		who, resolved, err := e.agentState(s, agent)
+		if err != nil {
+			return err
+		}
+		agent = who
+		previous = resolved.Provider
+		a := s.Agents[who]
+		if previous != name {
+			a.Cwd = ""
+			a.InitWorkspace = false
+			a.OfflineAt = nil
+			a.Provider = name
+		}
+		a.Harness = harness
+		a.Model = model
+		a.Effort = effort
+		s.Agents[who] = a
+		return nil
+	})
+	if err == nil {
+		e.Scheduler.pump(id)
+		e.event(id, TurnEvent{Type: "provider.switch", Agent: agent, Provider: name, Model: model, Detail: "previous=" + previous})
+	}
+	return err
+}
+
+// Workflows are reusable instructions selected for a particular member.
+func (e *Engine) SetMemberWorkflow(id, agent, name string) error {
+	wf, ok := e.workflows.Get(name)
+	if !ok {
+		return fmt.Errorf("unknown workflow %q", name)
+	}
+	err := e.change(id, func(p *Session) error {
+		a, ok := p.Agents[agent]
+		if !ok {
+			return fmt.Errorf("unknown member %q", agent)
+		}
+		a.Workflow = wf.Name
+		p.Agents[agent] = a
+		return nil
+	})
+	if err == nil {
+		e.event(id, TurnEvent{Type: "workflow.switch", Agent: agent, Workflow: wf.Name, Detail: "hash=" + wf.Hash})
+	}
+	return err
+}
+
+// Resolve profile defaults for this request without freezing them in the session.
+func (e *Workspace) agentState(sess *Session, agentName string) (string, ai.Binding, error) {
+	c, err := e.store.Catalog()
+	if err != nil {
+		return "", ai.Binding{}, err
+	}
+	return e.resolveAgent(sess, agentName, c)
+}
+
+func (e *Workspace) resolveAgent(sess *Session, agentName string, c Catalog) (string, ai.Binding, error) {
+	name := agentName
+	if name == "" {
+		name = sess.DefaultAgent
+	}
+	if name == "" {
+		name = e.cfg.DefaultAgent
+	}
+	st, ok := sess.Agents[name]
+	if !ok {
+		return "", ai.Binding{}, fmt.Errorf("unknown agent %q", name)
+	}
+	profile, exists := c.Agents[st.Profile]
+	if st.Profile != "" && !exists {
+		return "", st, fmt.Errorf("找不到全局助手 %s", st.Profile)
+	}
+	return name, e.resolveDefaults(st, profile), nil
+}
+
+func (e *Workspace) resolveDefaults(a ai.Binding, profile Agent) ai.Binding {
+	a.Workflow = cmp.Or(a.Workflow, e.cfg.DefaultWorkflow, "default")
+	a.Provider = cmp.Or(a.Provider, profile.Provider, e.cfg.DefaultProvider)
+	if profile.Provider == "" || profile.Provider == a.Provider {
+		if a.Model == "" || a.Model == profile.Model {
+			a.Effort = cmp.Or(a.Effort, profile.Effort)
+		}
+		a.Model = cmp.Or(a.Model, profile.Model)
+	}
+	a.Model = cmp.Or(a.Model, e.cfg.DefaultModel)
+	return a
 }

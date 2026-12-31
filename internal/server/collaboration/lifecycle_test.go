@@ -26,7 +26,7 @@ func TestSessionSettingsAndDelivery(t *testing.T) {
 		return r
 	}
 	a := ask(s.ID, "PARENT-ONLY")
-	task := session.Settings{Goal: "report", Status: "active", Owner: "nobody"}
+	task := session.Settings{Acceptance: "report", Status: "active", Owner: "nobody"}
 	if e.Scheduler.UpdateSession(s.ID, task) == nil {
 		t.Fatal("unknown owner")
 	}
@@ -38,7 +38,7 @@ func TestSessionSettingsAndDelivery(t *testing.T) {
 	if a.RequestID == b.RequestID || a.NativeID != b.NativeID || !strings.Contains(p.prompts()[1], "report") {
 		t.Fatal(a, b)
 	}
-	child, err := e.NewChild(s.ID, session.Settings{Goal: "review", Owner: "reviewer", Acceptance: "specific criteria"}, "child", "review")
+	child, err := e.NewChild(s.ID, session.Settings{Owner: "reviewer", Acceptance: "specific criteria"}, "review", "child", "review")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,6 +53,7 @@ nginx -p "$PWD/" -c nginx.conf -t && nginx -p "$PWD/" -c nginx.conf
 | 路径 | 处理方 |
 | --- | --- |
 | `/api/` | Server 处理登录、会话和控制请求 |
+| `/mcp` | Server 处理执行期工具调用，代理不转发登录 Cookie |
 | `/v1/` | Storage 处理文件与记录，代理不转发登录 Cookie |
 | 其他 | Nginx 读取 `web/`，缺失的文件返回 404 |
 

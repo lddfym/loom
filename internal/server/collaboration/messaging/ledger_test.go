@@ -18,7 +18,7 @@ func TestCommunicationWithoutExecution(t *testing.T) {
 	for _, ref := range []struct{ from, to string }{{"b", "a"}, {"c", "b"}} {
 		l.Publish(Message{ID: ref.from, Sender: "me", Content: []Block{{Type: "reference", MessageID: ref.to}}})
 	}
-	l.DeferIfLimited(Approval{MessageID: "b", MemberIDs: []string{"one"}}, 0)
+	l.Plan(Approval{MessageID: "b", MemberIDs: []string{"one"}}, "human", 0)
 	data, err := json.Marshal(l)
 	if err != nil || strings.Contains(string(data), `"job`) {
 		t.Fatal(string(data), err)
@@ -40,5 +40,12 @@ func TestCommunicationWithoutExecution(t *testing.T) {
 	}
 	if m := restored.Publish(Message{ID: "d"}); m.Seq != 4 {
 		t.Fatal(m)
+	}
+}
+
+func TestRejectConflictingBody(t *testing.T) {
+	m := Message{Text: "check", Content: []Block{{Type: "mention", MemberID: "b"}, {Type: "text", Text: "verify"}}}
+	if m.ValidateContent() == nil {
+		t.Fatal("accepted conflicting ordered blocks")
 	}
 }

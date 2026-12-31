@@ -33,36 +33,41 @@ type Engine struct {
 }
 
 type Workspace struct {
-	selection   ai.ContextSelection
-	interaction ai.Interaction
-	cfg         *config.Config
-	store       Repository
-	workflows   WorkflowSource
-	providers   map[string]protocol.Executor
+	coordinators     map[string]ai.Coordination
+	coordinationHelp map[string]string
+	selections       map[string]ai.ContextSelection
+	interactions     map[string]ai.Interaction
+	selection        ai.ContextSelection
+	interaction      ai.Interaction
+	cfg              *config.Config
+	store            Repository
+	workflows        WorkflowSource
+	providers        map[string]protocol.Executor
 }
 
 // New builds an engine.
-func New(ctx context.Context, cfg *config.Config, st Repository, providers map[string]protocol.Executor, wf WorkflowSource, selection ai.ContextSelection, interaction ai.Interaction) *Engine {
-	if selection == nil || selection.ID() == "" {
-		panic("collaboration: a context selection policy is required")
+func New(ctx context.Context, cfg *config.Config, st Repository, providers map[string]protocol.Executor, wf WorkflowSource, selection ai.ContextSelection, interaction ai.Interaction, options ...PolicyOption) *Engine {
+	if selection == nil || interaction == nil {
+		panic("context and interaction policies required")
 	}
-	if interaction == nil || interaction.ID() == "" {
-		panic("collaboration: an interaction policy is required")
-	}
-	e := &Workspace{
-		selection:   selection,
-		interaction: interaction,
-		cfg:         cfg,
-		store:       st,
-		workflows:   wf,
-		providers:   providers,
+	e := &Workspace{coordinationHelp: map[string]string{}, coordinators: map[string]ai.Coordination{}, cfg: cfg, store: st, workflows: wf, providers: providers,
+		selections: make(map[string]ai.ContextSelection), interactions: make(map[string]ai.Interaction)}
+	WithContextSelection(selection)(e)
+	WithInteraction(interaction)(e)
+	for _, option := range options {
+		option(e)
 	}
 	return &Engine{Workspace: e, Scheduler: newScheduler(ctx, e)}
 }
 
-func (e *Workspace) SendDescription() string {
-
-	return e.interaction.SendDescription()
+func (e *Workspace) SendTools() map[string]ai.SendTool {
+	tools := map[string]ai.SendTool{}
+	for id, p := range e.interactions {
+		if tool := p.SendTool(); tool != nil {
+			tools[id] = *tool
+		}
+	}
+	return tools
 }
 
 func (e *Workspace) Home() string              { return e.store.Root() }

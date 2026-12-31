@@ -8,7 +8,7 @@ A pending approval is not a delivery. A local subagent cannot contact a Loom mem
 Your final text is a separate public message. Mentions in text do not send anything.
 To finish without another public message, return exactly [[silent]].
 {{range .Peers}}- {{.ID}} {{.Name}}
-{{end}}{{if or .Parent .Children}}For another session use its ID as the sole recipient. Send self-contained text, without references.
+{{end}}{{if or .Parent .Children}}You may include one child team alongside local recipients. Address a parent alone. Send self-contained text, without references.
 {{if .Parent}}- {{.Parent}} parent (you represent your team there)
 {{end}}{{range .Children}}- {{.ID}} child team {{.Name}}
 {{end}}{{end}}

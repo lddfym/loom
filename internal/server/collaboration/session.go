@@ -1,7 +1,6 @@
 package collaboration
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -39,7 +38,6 @@ type Session struct {
 	Title string `json:"title,omitempty"`
 
 	DefaultAgent string `json:"default_agent"`
-	Workflow     string `json:"workflow,omitempty"`
 
 	// Threads maps "agent|provider" to that pair's native CLI thread.
 	Threads map[string]Thread `json:"threads,omitempty"`
@@ -121,11 +119,12 @@ func (e *Workspace) NewSession(_ context.Context, opts NewSessionOptions) (*Sess
 		return nil, fmt.Errorf("built-in workflow \"default\" is missing")
 	}
 
+	member.Workflow = wf.Name
+	members[agentName] = member
 	sess, err := e.store.CreateSession(SessionSpec{
 		Title: opts.Title,
 
 		DefaultAgent: agentName,
-		Workflow:     wf.Name,
 		Members:      members,
 		Limit:        max(20, len(members)),
 	})
@@ -172,61 +171,6 @@ func (e *Workspace) deleteSession(id string) error {
 	return e.store.DeleteSession(id)
 }
 
-// Clearing the model restores inheritance. A machine change invalidates local selectors.
-func (e *Engine) SwitchProvider(id, agent, name, harness, model, effort string) error {
-	if e.providers[name] == nil {
-		return unknownMachine(name)
-	}
-
-	e.Scheduler.mu.Lock()
-	defer e.Scheduler.mu.Unlock()
-	var previous string
-	err := e.store.UpdateSession(id, func(s *Session) error {
-		who, resolved, err := e.agentState(s, agent)
-		if err != nil {
-			return err
-		}
-		agent = who
-		previous = resolved.Provider
-		a := s.Agents[who]
-		if previous != name {
-			a.Cwd = ""
-			a.InitWorkspace = false
-			a.Provider = name
-		}
-		a.Harness = harness
-		a.Model = model
-		a.Effort = effort
-		s.Agents[who] = a
-		return nil
-	})
-	if err == nil {
-		e.Scheduler.pump(id)
-		e.event(id, TurnEvent{Type: "provider.switch", Agent: agent, Provider: name, Model: model, Detail: "previous=" + previous})
-	}
-	return err
-}
-
-func (e *Engine) SetWorkflow(id, name string) error {
-	if e.Active(id) {
-		return ErrBusy
-	}
-	var ev TurnEvent
-	err := e.store.UpdateSession(id, func(s *Session) error {
-		wf, ok := e.workflows.Get(name)
-		if !ok {
-			return fmt.Errorf("unknown workflow %q", name)
-		}
-		s.Workflow = wf.Name
-		ev = TurnEvent{Type: "workflow.switch", Workflow: wf.Name, Detail: "hash=" + wf.Hash}
-		return nil
-	})
-	if err == nil {
-		e.event(id, ev)
-	}
-	return err
-}
-
 func (e *Workspace) SetDefaultAgent(id, name string) error {
 	return e.store.UpdateSession(id, func(s *Session) error {
 		if _, ok := s.Agents[name]; !ok {
@@ -238,46 +182,6 @@ func (e *Workspace) SetDefaultAgent(id, name string) error {
 		s.DefaultAgent = name
 		return nil
 	})
-}
-
-// Resolve profile defaults for this request without freezing them in the session.
-func (e *Workspace) agentState(sess *Session, agentName string) (string, ai.Binding, error) {
-	c, err := e.store.Catalog()
-	if err != nil {
-		return "", ai.Binding{}, err
-	}
-	return e.resolveAgent(sess, agentName, c)
-}
-
-func (e *Workspace) resolveAgent(sess *Session, agentName string, c Catalog) (string, ai.Binding, error) {
-	name := agentName
-	if name == "" {
-		name = sess.DefaultAgent
-	}
-	if name == "" {
-		name = e.cfg.DefaultAgent
-	}
-	st, ok := sess.Agents[name]
-	if !ok {
-		return "", ai.Binding{}, fmt.Errorf("unknown agent %q", name)
-	}
-	profile, exists := c.Agents[st.Profile]
-	if st.Profile != "" && !exists {
-		return "", st, fmt.Errorf("找不到全局助手 %s", st.Profile)
-	}
-	return name, e.resolveDefaults(st, profile), nil
-}
-
-func (e *Workspace) resolveDefaults(a ai.Binding, profile Agent) ai.Binding {
-	a.Provider = cmp.Or(a.Provider, profile.Provider, e.cfg.DefaultProvider)
-	if profile.Provider == "" || profile.Provider == a.Provider {
-		if a.Model == "" || a.Model == profile.Model {
-			a.Effort = cmp.Or(a.Effort, profile.Effort)
-		}
-		a.Model = cmp.Or(a.Model, profile.Model)
-	}
-	a.Model = cmp.Or(a.Model, e.cfg.DefaultModel)
-	return a
 }
 
 func unknownMachine(name string) error { return fmt.Errorf("未注册的 Runtime %q", name) }

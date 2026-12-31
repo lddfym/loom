@@ -8,6 +8,7 @@ import (
 )
 
 type workspace struct {
+	Policies        collaboration.PolicyChoices  `json:"policies"`
 	Defaults        session.Policy               `json:"policyDefaults"`
 	Storage         bool                         `json:"storage"`
 	Resources       []knowledge.Resource         `json:"resources"`
@@ -48,7 +49,7 @@ func (s *server) state(id string) (*workspace, error) {
 		item.Triggers = nil
 		item.Approvals = nil
 	}
-	w := &workspace{Defaults: session.DefaultPolicy(), Storage: s.store.base != "",
+	w := &workspace{Policies: e.PolicyChoices(), Defaults: session.DefaultPolicy(), Storage: s.store.base != "",
 		LoginRequired: s.access.password != "", Catalog: c, Providers: e.Providers(c), Sessions: sessions,
 		DefaultModel: e.DefaultModel(), DefaultWorkflow: e.DefaultWorkflow(),
 		Initial: e.Members(nil, c), DefaultAgent: e.DefaultAgent(), DefaultProvider: e.DefaultProvider(),

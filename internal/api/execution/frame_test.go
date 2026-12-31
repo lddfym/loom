@@ -2,11 +2,12 @@ package protocol
 
 import (
 	"encoding/json"
-	"loom/internal/api/resource"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"loom/internal/api/resource"
 )
 
 func TestInputWireAndSnapshot(t *testing.T) {
@@ -26,6 +27,7 @@ func TestInputWireAndSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := f.DecodeInput()
+	task.Content = []Block{{Type: "text", Text: "hello"}, {Type: "artifact", Artifact: "f"}}
 	if err != nil || !reflect.DeepEqual(got, task) {
 		t.Fatalf("%s: %+v %v", raw, got, err)
 	}

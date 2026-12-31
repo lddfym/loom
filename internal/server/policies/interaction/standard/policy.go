@@ -4,16 +4,18 @@ package standard
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
+	"loom/internal/api/execution"
 	"loom/internal/server/collaboration/member/ai"
 	"loom/internal/server/collaboration/session"
 )
 
 type Policy struct{}
 
-func (Policy) ID() string              { return "text/v1" }
-func (Policy) SendDescription() string { return "" }
+func (Policy) ID() string             { return "text/v1" }
+func (Policy) SendTool() *ai.SendTool { return nil }
 func (Policy) Decode(text string, tool bool) ai.Final {
 	return decode(text)
 }
@@ -48,8 +50,15 @@ func (Policy) Build(in ai.PromptInput) (ai.Prompt, error) {
 	if n > 0 {
 		b.WriteString(history + "\n\n")
 	}
-	b.WriteString(in.Input)
-	return ai.Prompt{System: sys, Input: b.String(), HistoryCount: n}, nil
+	blocks := slices.Clone(in.Input)
+	if b.Len() > 0 {
+		if len(blocks) > 0 && blocks[0].Type == "text" {
+			blocks[0].Text = b.String() + blocks[0].Text
+		} else {
+			blocks = append([]protocol.Block{{Type: "text", Text: b.String()}}, blocks...)
+		}
+	}
+	return ai.Prompt{System: sys, Input: blocks, HistoryCount: n}, nil
 }
 func system(in ai.PromptInput) string {
 	var b strings.Builder
@@ -120,7 +129,7 @@ func system(in ai.PromptInput) string {
 func quote(s string) string { return `"` + s + `"` }
 
 func contextPrompt(s session.Settings, child bool) string {
-	if !child && s.Goal == "" && s.Owner == "" && s.Acceptance == "" && s.Business == "" && s.Conditions == "" && s.Result == "" && !s.Closed() {
+	if !child && s.Owner == "" && s.Acceptance == "" && s.Business == "" && s.Conditions == "" && s.Result == "" && !s.Closed() {
 		return ""
 	}
 	var b strings.Builder
@@ -128,7 +137,7 @@ func contextPrompt(s session.Settings, child bool) string {
 	if child && !s.Closed() {
 		b.WriteString("This is a child session. The owner reports explicitly to the parent group.\n")
 	}
-	for _, item := range [][2]string{{"Owner", s.Owner}, {"Goal", s.Goal}, {"Acceptance", s.Acceptance}, {"Business", s.Business}, {"Conditions", s.Conditions}, {"Result", s.Result}} {
+	for _, item := range [][2]string{{"Owner", s.Owner}, {"Acceptance", s.Acceptance}, {"Business", s.Business}, {"Conditions", s.Conditions}, {"Result", s.Result}} {
 		if item[1] != "" {
 			fmt.Fprintf(&b, "%s: %s\n", item[0], item[1])
 		}

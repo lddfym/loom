@@ -26,6 +26,7 @@ func target(a ai.Binding, m resource.Machine) (resource.Harness, error) {
 }
 
 type turnPlan struct {
+	workflowHash string
 	groups       []string
 	executor     protocol.Executor
 	task         protocol.ExecutionRequest
@@ -48,9 +49,9 @@ func (e *Workspace) plan(s *Session, j execution.Assignment, c Catalog, a ai.Bin
 	if a.Effort == "" && (a.Model == "" || a.Model == defaults.Models[h.Name]) {
 		a.Effort = defaults.Efforts[h.Name]
 	}
-	wf, ok := e.workflows.Get(s.Workflow)
+	wf, ok := e.workflows.Get(a.Workflow)
 	if !ok {
-		return plan, fmt.Errorf("unknown workflow %q", s.Workflow)
+		return plan, fmt.Errorf("unknown workflow %q", a.Workflow)
 	}
 	h.Models = c.Models.Merge(h.Models, a.Provider, h.Name)
 	available := choices(profile, h)
@@ -78,7 +79,7 @@ func (e *Workspace) plan(s *Session, j execution.Assignment, c Catalog, a ai.Bin
 	if th.Model != a.Model {
 		th.NativeID = ""
 	}
-	tools := profile.Tools
+	tools := interactionTools(e.interaction.SendTool() != nil, profile.Tools)
 	spec, _ := e.cfg.Agent(j.Agent)
 	if a.Profile != "" {
 		spec.Description = profile.Description
@@ -100,7 +101,7 @@ func (e *Workspace) plan(s *Session, j execution.Assignment, c Catalog, a ai.Bin
 	}
 	experience, evidence := references(s, c, profile, lookup)
 	tool := slices.Contains(tools, ai.SendPermission)
-	if tool && (e.interaction.SendDescription() == "" || !e.cfg.A2A.Enabled) {
+	if tool && (e.interaction.SendTool() == nil || !e.cfg.A2A.Enabled) {
 		return plan, fmt.Errorf("成员协作未启用")
 	}
 	in := ai.PromptInput{
@@ -124,22 +125,20 @@ func (e *Workspace) plan(s *Session, j execution.Assignment, c Catalog, a ai.Bin
 				in.Peers = append(in.Peers, ai.Peer{ID: s.Agents[name].ID, Name: name})
 			}
 		}
-		if j.Agent == s.coordinator() {
-			children, err := e.Children(s.ID)
-			if err != nil {
-				return plan, err
-			}
-			if s.ParentID != "" {
-				plan.groups = append(plan.groups, s.ParentID)
-				in.Parent = s.ParentID
-			}
-			// Activity in a child session must not reorder the system prompt.
-			slices.SortFunc(children, func(a, b *Session) int { return cmp.Compare(a.ID, b.ID) })
-			for _, child := range children {
-				if !child.Closed() {
-					plan.groups = append(plan.groups, child.ID)
-					in.Children = append(in.Children, ai.Peer{ID: child.ID, Name: child.ID[:8]})
-				}
+		children, err := e.Children(s.ID)
+		if err != nil {
+			return plan, err
+		}
+		if j.Agent == s.coordinator() && s.ParentID != "" {
+			plan.groups = append(plan.groups, s.ParentID)
+			in.Parent = s.ParentID
+		}
+		// Activity in a child session must not reorder the system prompt.
+		slices.SortFunc(children, func(a, b *Session) int { return cmp.Compare(a.ID, b.ID) })
+		for _, child := range children {
+			if !child.Closed() {
+				plan.groups = append(plan.groups, child.ID)
+				in.Children = append(in.Children, ai.Peer{ID: child.ID, Name: child.ID[:8]})
 			}
 		}
 	}
@@ -147,13 +146,20 @@ func (e *Workspace) plan(s *Session, j execution.Assignment, c Catalog, a ai.Bin
 	if err != nil {
 		return plan, err
 	}
+	text, files, err := (protocol.Frame{Content: prompt.Input}).Body()
+	if err != nil {
+		return plan, err
+	}
+	if !slices.Equal(files, j.Artifacts) {
+		return plan, fmt.Errorf("交互策略改变了已授权的附件或顺序")
+	}
 	th.pinReferences(c.Resources, evidence)
 	if prompt.HistoryCount > 0 {
 		th.Handoffs++
 	}
-	return turnPlan{groups: plan.groups, thread: th, evidence: evidence, handoffCount: prompt.HistoryCount,
+	return turnPlan{workflowHash: wf.Hash, groups: plan.groups, thread: th, evidence: evidence, handoffCount: prompt.HistoryCount,
 		task: protocol.ExecutionRequest{InitWorkspace: a.InitWorkspace, Effort: a.Effort, Harness: h.Name, Cwd: dir, Model: a.Model, Tools: tools, ResumeID: th.NativeID,
-			SystemPrompt: prompt.System, Prompt: prompt.Input}}, nil
+			SystemPrompt: prompt.System, Prompt: text, Content: prompt.Input, Artifacts: files}}, nil
 }
 
 // A compatible native session needs only the increment. Compare the actual
@@ -180,4 +186,11 @@ func (e *Workspace) buildPrompt(s *Session, th *Thread, in ai.PromptInput) (ai.P
 	}
 	th.Instructions = instructionsVersion(prompt.System)
 	return prompt, nil
+}
+
+func interactionTools(allowSend bool, tools []string) []string {
+	if allowSend {
+		return tools
+	}
+	return slices.DeleteFunc(slices.Clone(tools), func(t string) bool { return t == ai.SendPermission })
 }

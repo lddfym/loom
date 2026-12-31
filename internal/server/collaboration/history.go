@@ -52,10 +52,14 @@ func (e *Workspace) memberHistory(p *Session, agent string) ([]ai.HistoryEntry, 
 	seen := map[string]bool{}
 	var out []ai.HistoryEntry
 	add := func(m messaging.Message, reference bool) {
-		if seen[m.ID] {
+		key := m.ID
+		if reference {
+			key += "\x00" + m.Text
+		}
+		if seen[key] || seen[m.ID] {
 			return
 		}
-		seen[m.ID] = true
+		seen[key] = true
 		entry := entries[m.ID]
 		entry.Message = m
 		entry.Reference = reference

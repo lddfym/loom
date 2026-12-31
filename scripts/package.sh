@@ -24,7 +24,7 @@ if find "$release/web" -type l -print -quit | grep -q .; then
     exit 1
 fi
 cp scripts/review-link.py "$release/bin/"
-cp docs/DEPLOY.md "$release/README.md"
+cp docs/guides/DEPLOY.md "$release/README.md"
 tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
 mv -f "$stage/$name.tar.gz" "$out/$name.tar.gz"
 printf '%s\n' "$out/$name.tar.gz"

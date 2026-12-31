@@ -13,22 +13,22 @@ import (
 
 // BindSender binds the tool to a live attempt. Recheck the binding at commit:
 // an HTTP request can finish decoding after the turn has been cancelled.
-func (e *Engine) BindSender(token string) ai.Sender {
+func (e *Engine) BindSender(token string) ai.SendingTool {
 	if e == nil || token == "" {
-		return nil
+		return ai.SendingTool{}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, r := range e.runs {
 		for _, w := range r.items {
 			if w.authorized(token) {
-				return func(ctx context.Context, cmd ai.Send) (ai.Receipt, error) {
+				return ai.SendingTool{Interaction: w.Config.Interaction, Send: func(ctx context.Context, cmd ai.Send) (ai.Receipt, error) {
 					return e.sendAsMember(ctx, w, token, cmd)
-				}
+				}}
 			}
 		}
 	}
-	return nil
+	return ai.SendingTool{}
 }
 
 func (w *work) authorized(token string) bool {
@@ -47,8 +47,11 @@ func (e *Engine) sendAsMember(ctx context.Context, w *work, token string, cmd ai
 		return receipt, err
 	}
 	var group string
-	if len(cmd.Recipients) == 1 && w.Config != nil && w.Config.AllowsGroup(cmd.Recipients[0]) {
-		group = cmd.Recipients[0]
+	for _, id := range cmd.Recipients {
+		if w.Config != nil && w.Config.AllowsGroup(id) {
+			group = id
+			break
+		}
 	}
 	var content []messaging.Block
 	forwarded := false
@@ -68,7 +71,7 @@ func (e *Engine) sendAsMember(ctx context.Context, w *work, token string, cmd ai
 		}
 		if op, ok := w.operations[cmd.Operation]; ok {
 			if !slices.Equal(op.content, out.Message.Content) {
-				return errors.New("operation_id already used for different content")
+				return errors.New("operation identifier already used for different content")
 			}
 			receipt = op.receipt
 			return nil
@@ -105,7 +108,7 @@ func (e *Engine) sendAsMember(ctx context.Context, w *work, token string, cmd ai
 func (p *Session) receipt(m messaging.Message, q *Session, out member.Outgoing) ai.Receipt {
 	ids := out.Recipients
 	if out.Group != "" {
-		ids = []string{out.Group}
+		ids = append(slices.Clone(ids), out.Group)
 	}
 	result := ai.Receipt{MessageID: m.ID, Recipients: ids, Status: "published"}
 	ledger := p

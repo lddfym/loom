@@ -2,20 +2,20 @@
 
 **Loom 是面向 AI 的知识、上下文与协作管理系统。**
 
-在 Loom 的[产品目标](requirements/PRODUCT.md#产品目标)中，**[Agent 是能力视图](docs/CONCEPTS.md#agent-是能力视图)**。点名一位助手，就能复用它的专长。它通过[统一知识索引](docs/DESIGN.md#统一知识索引)查找分散在各处的资料和方法，根据当前任务选择适用的知识和工具，与其他成员协作，并把验证过的方法留给后续任务。
+在 Loom 的[产品目标](docs/requirements/PRODUCT.md#产品目标)中，**[Agent 是能力视图](docs/design/CONCEPTS.md#agent-是能力视图)**。点名一位助手，就能复用它的专长。它通过[统一知识索引](docs/design/CONCEPTS.md#知识索引与能力视图)查找分散在各处的资料和方法，根据当前任务选择适用的知识和工具，与其他成员协作，并把验证过的方法留给后续任务。
 
-[系统设计](docs/DESIGN.md#系统边界)包含知识管理、实时协作和独立部署的 Runtime。知识管理系统维护可复用的资料索引。实时协作系统组织会话、调度助手，并为每轮工作准备所需的上下文。
+[系统设计](docs/design/CONCEPTS.md#三个模块的分工)包含知识管理、实时协作和独立部署的 Runtime。知识管理系统维护可复用的资料索引。实时协作系统组织会话、调度助手，并为每轮工作准备所需的上下文。
 
-附件、工具发布和回放的启用方式见[独立存储](docs/STORAGE.md)。模块边界与验收条件见[架构定稿](docs/ARCHITECTURE-PLAN.md)。以下使用说明对应当前版本。
+附件、工具发布和回放的启用方式见[独立存储](docs/guides/STORAGE.md)。模块边界与验收条件见[架构定稿](docs/design/ARCHITECTURE-PLAN.md)。以下使用说明对应当前版本。
 
 ## 当前版本
 
 Loom 提供本地运行的多助手工作台，通过 Web 页面管理会话与资源。你可以在同一条会话里切换 Claude Code、Codex、模型和 agent，用 Markdown 工作流复用协作步骤。
 
-- **跟踪交付**。随时为会话补充目标，子会话可并行推进，结果回传父会话。
+- **跟踪交付**。在消息中说明任务目标，子会话可并行推进，结果回传父会话。
 - **复用专长**。在资源库创建全局助手，按问题匹配知识条目的说明、适用范围与出处。
 - **继续对话**。用户可以查看完整轨迹。切换 CLI 时，助手仅补齐自己的历史和明确收到的交接。
-- **委派任务**。agent 用一行 `@name 任务` 投递任务，回复写回同一份会话记录。
+- **委派任务**。文本模式下，助手用 `@[成员ID] 任务` 指定收件人。启用发言工具后，助手通过 `send_message` 主动投递。
 - **复用工作流**。把步骤和验收条件写进全局 Markdown 工作流，无需重新编译。
 
 在工作台直接提问即可创建会话。首页示例只填入草稿。发送前可添加本地文件、导入 HTTPS 文件链接或用 `@` 指定助手。右上角可收起或展开助手面板。切换执行机和 Harness 后，点击「可选模型」从列表选择，或直接输入模型名。「查看配置来源」显示模型和思考强度的实际取值及来源。
@@ -24,7 +24,7 @@ Loom 提供本地运行的多助手工作台，通过 Web 页面管理会话与�
 
 ## 快速开始
 
-部署到独立目录时，执行 `./scripts/package.sh`。默认产物为 `dist/loom-<系统>-<架构>.tar.gz`。也可以传入输出目录，例如 `./scripts/package.sh ../loom-review/packages`。解压后按包内的 [README](docs/DEPLOY.md) 启动。部署包包含三个程序、Web 静态资源、Nginx 示例配置和使用说明。
+部署到独立目录时，执行 `./scripts/package.sh`。默认产物为 `dist/loom-<系统>-<架构>.tar.gz`。也可以传入输出目录，例如 `./scripts/package.sh ../loom-review/packages`。解压后按包内的 [README](docs/guides/DEPLOY.md) 启动。部署包包含三个程序、Web 静态资源、Nginx 示例配置和使用说明。
 
 从源码启动需要 Go 1.25+ 和 Nginx。在仓库根目录以普通用户执行以下命令。示例仅开放本机访问，执行端可将 `codex` 换成列表中其他已配置的工具。
 
@@ -42,11 +42,11 @@ LOOM_RUNTIME_TOKEN="$DEV_TOKEN" ./bin/loom-runtime --name dev \
 runtime_pid=$!
 ```
 
-打开 `http://127.0.0.1:8555`，使用 `.loom/web.password` 中的密码登录。执行任务前在「资源库与机器 → 机器」确认 Runtime 在线。省略 Runtime 和 Server 的 `LOOM_RUNTIME_TOKENS` 仍可管理资源和会话。启用附件和回放见[部署说明](docs/DEPLOY.md)。
+打开 `http://127.0.0.1:8555`，使用 `.loom/web.password` 中的密码登录。执行任务前在「资源库与机器 → 机器」确认 Runtime 在线。省略 Runtime 和 Server 的 `LOOM_RUNTIME_TOKENS` 仍可管理资源和会话。启用附件和回放见[部署说明](docs/guides/DEPLOY.md)。
 
 在同一终端执行 `kill "$runtime_pid" "$server_pid"` 和 `nginx -p "$PWD/" -c deploy/nginx.conf -s quit` 停止示例服务。
 
-新建会话时给初始助手指定工作目录，填 `.` 使用执行机允许的根目录，也可填写该根目录内的绝对路径或相对路径。点击路径可复制，执行详情保留本轮实际目录。其他成员首次执行前也要在「编辑」中指定各自的目录。先添加名为 `reviewer` 的助手，再试下面的并行分工。右侧选择默认助手、工具和模型，输入框下方可切换工作流。用 Shift + Enter 换行，在同一条消息中分工。
+新建会话时给初始助手指定工作目录，填 `.` 使用执行机允许的根目录，也可填写该根目录内的绝对路径或相对路径。点击路径可复制，执行详情保留本轮实际目录。其他成员首次执行前也要在「编辑」中指定各自的目录。先添加名为 `reviewer` 的助手，再试下面的并行分工。右侧选择默认助手、工具和模型，输入框下方可切换当前助手的工作流。用 Shift + Enter 换行，在同一条消息中分工。
 
 ```text
 @main 梳理项目结构，只读分析
@@ -144,7 +144,7 @@ Claude Code 默认使用本机 CLI 选定的模型。如需指定模型，请填
 1. 在「资源库与机器 → 知识索引」新建 `refund`。填写说明、适用边界、出处及关键词，例如「退款, 到账, 超时」。出处可以指向原始文档、技能、工作流或工具。受限条目只向明确授权的助手提供。
 2. 在「全局助手」创建 `pay`，填写职责、基础指令、业务标签、默认工具和模型。将 `refund` 填入「优先知识与受限条目授权」。可以通过「知识索引 → 按助手试查」验证哪些条目可见。
 3. 新建会话时选择 `pay`，或在现有会话中点「邀请助手」，选择全局助手。多个会话可同时使用同一助手，各自保留对话。成员编辑器可以覆盖本会话的模型、执行位置和工具。留空的模型和默认工具跟随全局配置。
-4. 发送 `@pay 这笔退款多久到账？`。Loom 用本轮问题、任务目标以及技能和工作流的显式引用查找最多五个条目或规则主题，作为参考发给该助手。模型可以依据条目说明继续核实。索引不会自行打开链接、执行工具或授予外部访问权限。
+4. 发送 `@pay 这笔退款多久到账？`。Loom 用本轮消息、已选上下文以及技能和工作流的显式引用查找最多五个条目或规则主题，作为参考发给该助手。模型可以依据条目说明继续核实。索引不会自行打开链接、执行工具或授予外部访问权限。
 
 ### 让不同助手共用一条业务规则
 
@@ -195,9 +195,9 @@ Runtime 只探测选中的命令。Codex 查询 app-server 的 model/list，Clau
 
 ### 从讨论到交付
 
-1. 直接发消息即可开始讨论。需要跟进交付时，在「会话详情」填写目标、负责人和验收条件。未指定负责人时由默认助手协调。
-2. 点「＋ 子会话」独立跟进一项工作。在目标里写明背景，可指定工作流和工作目录。进入子会话后向成员发消息。共享目录的文件变更对其他会话可见。
-3. 请负责人按[跨群规则](docs/COLLABORATION.md#会话生命周期)主动汇报、返工。关闭子群不会自动唤醒父群。
+1. 直接发消息即可开始讨论。需要跟进交付时，用消息说明目标，在「会话详情」填写负责人和验收条件。未指定负责人时由默认助手协调。
+2. 点「＋ 子会话」独立跟进一项工作。可为负责人指定工作流和工作目录。在项目群点名团队或进入子会话，用消息说明背景。共享目录的文件变更对其他会话可见。
+3. 请负责人按[跨群规则](docs/guides/COLLABORATION.md#会话生命周期)主动汇报、返工。关闭子群不会自动唤醒父群。
 4. 在会话详情填写结果并关闭，用户可确认验收。重开后可继续讨论，旧计划保持停用。
 
 ### 多助手分工
@@ -243,13 +243,14 @@ Runtime 只探测选中的命令。Codex 查询 app-server 的 model/list，Clau
 
 **审批与凭据**。默认沿用 Harness 的审批规则。非交互执行时需要人工批准的操作可能被拒绝。仅对可信服务开启 `auto_approve`，它允许自动批准本次已授权的工具。不要将密钥放在服务说明、URL 或进程参数中。凭据交给执行机上的服务或本机启动程序管理。
 
-**运行限制**。Runtime 直接在执行机上启动支持 MCP 的 Harness。Claude Code 需要支持严格 MCP 配置和 PreToolUse 回调。Codex 需要支持 `--ignore-user-config`，每次运行都跳过用户 `config.toml`，包括其中的模型渠道等配置。使用自定义渠道时，请先在执行机的 Harness 启动参数中显式配置。详见[执行边界](docs/DESIGN.md#12-执行位置与工具授权)。
+**运行限制**。Runtime 直接在执行机上启动支持 MCP 的 Harness。Claude Code 需要支持严格 MCP 配置和 PreToolUse 回调。Codex 适配器读取当前有效配置，隔离已有 MCP 服务，遇到同名服务拒绝合并。详见[执行位置与工具授权](docs/implementation/PROVIDERS.md#执行位置与工具授权)。
 
 ## 连续发消息和控制执行
 
 - 默认连续发送，支持时追加到当前轮。独立消息从新一轮开始。点击消息编号可引用本群原文。
 - 一次点名多位成员，各自收到完整正文。尚未提交时可撤回本人消息及本人引用链，或单独跳过某人的收件。提交后可停止执行。
-- 离线跳过的收件可手动重新投递。「协作设置」调整群策略，「定时消息」安排提醒。
+- 离线跳过的收件可手动重新投递。「协作设置」分别选择交互、背景和协作策略，「定时消息」安排提醒。保存时若其他页面已修改设置，请刷新后重新编辑。宽限期修改从下一次执行机断线起生效。
+- 协作策略默认仅按明确的收件人投递。可选 `owner/v1` 将本群其他 AI 成员未指定收件人的最终答复交给负责人，仍计入自动投递额度。已有明确目标、跨群输入以及静默结束均不会追加这次投递。
 
 - 运行时可编辑助手或点「应用设置」更换工具、模型和思考强度。「等待下发」使用最新设置，「已提交」「执行机排队中」「执行中」沿用下发时的设置。
 
@@ -301,11 +302,11 @@ LOOM_RUNTIME_TOKEN="$DEV_TOKEN" ./bin/loom-runtime --name dev \
 - 断线暂停新启动，已启动工作继续。同一实例重连后补交未确认结果。结果仍未知时请先核对现场，再点「核对后继续」。原请求不会自动重跑。
 - Claude Code 和 Codex 在上下文、目录和权限匹配时复用进程。Codex 需要支持 `app-server --stdio` 的 CLI，已用 0.178.0 验证。进程回收后按原生会话 ID 恢复。项目文件不会在机器间自动同步。
 
-更多设计见[多助手协作与 Web 界面](docs/COLLABORATION.md)。
+更多设计见[多助手协作与 Web 界面](docs/guides/COLLABORATION.md)。
 
 ## 工作流即文档
 
-工作流是带 frontmatter 的 Markdown，注入系统提示，不进入代码分支：
+工作流用 Markdown 描述处理步骤和验收方法，可在文件头填写元数据。以下是内置评审模板的格式。
 
 ```markdown
 ---
@@ -322,12 +323,11 @@ version: 1
 Server 先查找 `<home>/workflows/` 中的全局工作流，再使用内置模板
 （`default`、`review`）。
 
-内置工作流示范了两件容易被忽略的事：**工作流程**与**工作目录设计**。例如 journal 只追加、
-只读尾部，避免每轮把整份文档读进上下文再结构化重写。见 [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md)。
+工作流按成员选择。项目记录目录由独立的初始化选项控制。操作步骤见[设置成员工作流](docs/guides/WORKFLOWS.md)。
 
 ## 代码目录
 
-`cmd/` 包含三个程序的入口，`internal/` 放共享协议和服务实现。各包职责及依赖关系见[当前架构](docs/ARCHITECTURE.md#服务与包)。
+`cmd/` 包含三个程序的入口，`internal/` 放共享协议和服务实现。各包职责及依赖关系见[当前架构](docs/implementation/ARCHITECTURE.md#服务与包)。
 
 ```text
 loom/
@@ -335,33 +335,17 @@ loom/
 │   ├── loom-server/
 │   ├── loom-runtime/
 │   └── loom-storage/
+├── web/           工作台静态资源
 └── internal/
     ├── api/       服务间共享的协议和数据类型
-    ├── server/    知识管理、协作调度和 Web 工作台
+    ├── server/    知识管理、协作调度和 Web API
     ├── runtime/   执行调度、Harness 适配和记录采集
     └── storage/   文件和执行记录的存储服务
 ```
 
 ## 文档索引
 
-| 文档 | 内容 |
-| --- | --- |
-| [`requirements/README.md`](requirements/README.md) | 需求文档规范 |
-| [`requirements/PRODUCT.md`](requirements/PRODUCT.md) | 产品目标、需求与交付状态 |
-| [`requirements/TECHNICAL.md`](requirements/TECHNICAL.md) | 技术需求 |
-| [`requirements/PRINCIPLES.md`](requirements/PRINCIPLES.md) | 框架迭代原则与验收要求 |
-| [`requirements/IDEAS.md`](requirements/IDEAS.md) | 未来设想，包括模型评估和自动调度 |
-| [`AGENTS.md`](AGENTS.md) | 开发指南与必读文档 |
-| [`docs/CONCEPTS.md`](docs/CONCEPTS.md) | 知识索引、能力视图、数据归属、会话、任务和运行时 |
-| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | 当前的多助手协作、Web 界面和跨机执行 |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | 设计说明：接口、切换、A2A、数据布局、取舍 |
-| [`docs/EXECUTION.md`](docs/EXECUTION.md) | 消息、执行控制、包职责与恢复规则 |
-| [`docs/ARCHITECTURE-PLAN.md`](docs/ARCHITECTURE-PLAN.md) | 整体架构定稿、协议、重构顺序与验收 |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 当前代码结构 |
-| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | 协议细节与新增适配器指南 |
-| [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) | 工作流格式、优先级、目录约定 |
-| [`docs/RESEARCH.md`](docs/RESEARCH.md) | 同类项目调研结论 |
-| [`research/`](research/) | 原始调研笔记 |
+[文档导航](docs/README.md)汇总需求、使用说明、架构设计、[待完成的重构](docs/todo/README.md)和归档。开发前请阅读[开发指南](AGENTS.md)，定位实现可直接查阅[代码地图](docs/implementation/CODE-MAP.md)。
 
 ## 测试
 

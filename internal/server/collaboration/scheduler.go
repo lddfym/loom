@@ -13,18 +13,20 @@ import (
 // Scheduler serializes work per (session, agent) across all submissions.
 // The lock serializes admission and wakeup decisions, never a Harness turn.
 type Scheduler struct {
-	admitted  map[string]uint64
-	recovered map[string]execution.Pool
-	workspace *Workspace
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	runs      map[string]*Run
-	wg        sync.WaitGroup
-	windows   map[execution.Pool]*execution.Window
-	batches   map[string]*batch
-	waiting   map[string]*work
-	waking    map[execution.Pool]bool
+	admitted   map[string]uint64
+	recovered  map[string]execution.Pool
+	recovering map[string]bool
+	workspace  *Workspace
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	runs       map[string]*Run
+	wg         sync.WaitGroup
+	windows    map[execution.Pool]*execution.Window
+	batches    map[string]*batch
+	preparing  map[string]*work
+	waiting    map[string]*work
+	waking     map[execution.Pool]bool
 }
 
 type Progress struct {
@@ -48,7 +50,9 @@ func newScheduler(parent context.Context, eng *Workspace) *Scheduler {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Scheduler{workspace: eng, ctx: ctx, cancel: cancel, runs: map[string]*Run{}, windows: map[execution.Pool]*execution.Window{}, waking: map[execution.Pool]bool{}}
 
+	s.recovering = map[string]bool{}
 	s.batches = map[string]*batch{}
+	s.preparing = map[string]*work{}
 	s.waiting = map[string]*work{}
 	return s
 }
@@ -89,24 +93,14 @@ func (s *Scheduler) Stop(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := s.runs[id]; r != nil {
-		var cancelled []string
 		err := s.workspace.store.UpdateSession(id, func(p *Session) error {
 			for _, d := range p.pending() {
 				d.State, d.Reason = "skipped", "manual"
-				if m := p.Message(d.MessageID); m != nil {
-					cancelled = append(cancelled, m.RequestID)
-				}
 			}
 			return nil
 		})
 		if err != nil {
 			r.Error = err.Error()
-		} else {
-			for _, rid := range cancelled {
-				if b := s.batches[rid]; b != nil {
-					s.complete(b, rid, nil, context.Canceled)
-				}
-			}
 		}
 		for _, w := range r.items {
 			s.stopWork(w)
@@ -162,18 +156,30 @@ func (s *Scheduler) execute(ctx context.Context, sess *Session, w *work, j execu
 	}
 	res, err := s.runTurn(ctx, sess, w, j, plan)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	w.cancel(nil)
-	s.finish(w, res, err)
+	w.canSteer = false
+	// Keep the member occupied, close the input lane and release the shared
+	// scheduler lock before entering the model-specific output policy.
+	s.mu.Unlock()
+	final := s.workspace.decodeResult(&w.Execution, res)
+	s.mu.Lock()
+	var batch []recoveryJob
+	s.finish(w, res, final, err)
 	s.pump(sess.ID)
 	r := s.runs[sess.ID]
 	if errors.Is(err, protocol.ErrUnknown) {
 		// A quick reconnect can finish registration before this goroutine
 		// persists the disconnect. Check any receipt already reported.
 		if sess, loadErr := s.workspace.GetSession(sess.ID); loadErr == nil {
-			if restoreErr := s.restoreExecutions(sess); restoreErr != nil {
+			if restoreErr := s.restoreExecutions(sess, &batch); restoreErr != nil {
 				r.Error = restoreErr.Error()
+				batch = nil
+			} else {
+				s.claimRecovery(batch)
 			}
 		}
 	}
+	s.mu.Unlock()
+	// Per-lane failures are retained on Run for the operator and next restore.
+	s.publishRecoveries(batch)
 }

@@ -13,7 +13,7 @@ function renderSessions(){
   for(const s of data.sessions||[]){
     if($('sessionFilter').value&&$('sessionFilter').value!==s.status)continue;
     const agents=Object.entries(s.agents||{});
-    const search=[s.title,s.goal,s.owner,sessionLabels[s.status],...(s.tags||[]),...agents.flatMap(([k,a])=>[k,a.profile,...(data.catalog.agents?.[a.profile]?.tags||[]),...(a.tags||[])])].join(' ').toLowerCase();
+    const search=[s.title,s.owner,sessionLabels[s.status],...(s.tags||[]),...agents.flatMap(([k,a])=>[k,a.profile,...(data.catalog.agents?.[a.profile]?.tags||[]),...(a.tags||[])])].join(' ').toLowerCase();
     if(!terms.every(term=>search.includes(term)))continue;
     const b=button(s.title||'新会话',()=>selectSession(s.id));
     const tags=new Set([...(s.tags||[]),...agents.flatMap(([,a])=>a.tags||[])]);
@@ -251,7 +251,7 @@ function library(section='agents',key=''){
       if(sessions.length)fields.append(button('参与的会话 · '+sessions.length,()=>{
         begin('@'+key+' 的会话',false);
         for(const t of sessions){
-          const view=button(t.title||t.goal||'未命名会话',()=>{editor.close();selectSession(t.id);});
+          const view=button(t.title||'未命名会话',()=>{editor.close();selectSession(t.id);});
           view.className='childRow';
           view.append(node('small','',sessionSummary(t)));
           fields.append(view);

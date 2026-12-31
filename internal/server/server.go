@@ -20,7 +20,10 @@ import (
 	"loom/internal/server/config"
 	"loom/internal/server/knowledge"
 	"loom/internal/server/policies/context/recent"
+	"loom/internal/server/policies/context/sender"
+	"loom/internal/server/policies/coordination/owner"
 	"loom/internal/server/policies/interaction/hybrid"
+	"loom/internal/server/policies/interaction/standard"
 	"loom/internal/server/runtimemanager"
 	"loom/internal/server/store"
 	"loom/internal/server/transport/http"
@@ -34,7 +37,7 @@ func newHandler(ctx context.Context, eng *collaboration.Engine, addr *net.TCPAdd
 		return nil, err
 	}
 	origin = strings.TrimSuffix(origin, "/")
-	return httptransport.Routes(addr.String(), func() string { return origin }, web, mcptransport.New(eng, eng.SendDescription())), nil
+	return httptransport.Routes(addr.String(), func() string { return origin }, web, mcptransport.New(eng, eng.SendTools())), nil
 }
 
 func Run(args []string) int {
@@ -83,7 +86,12 @@ func Run(args []string) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	eng := collaboration.New(ctx, cfg, st, runners, knowledge.NewWorkflows(cfg.Paths.Workflows), recent.Policy{}, hybrid.Policy{})
+	eng := collaboration.New(ctx, cfg, st, runners, knowledge.NewWorkflows(cfg.Paths.Workflows),
+		recent.Policy{}, hybrid.Policy{},
+		collaboration.WithInteraction(standard.Policy{}),
+		collaboration.WithContextSelection(sender.Policy{}),
+		collaboration.WithCoordination(owner.Policy{}),
+	)
 
 	scheduler := eng.Scheduler
 	defer scheduler.Close()

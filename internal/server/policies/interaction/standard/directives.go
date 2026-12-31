@@ -1,11 +1,13 @@
 package standard
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"loom/internal/server/collaboration/member"
 	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/collaboration/member/ai/execution"
 )
 
 // Optional administrative directives are line-oriented. Message routing and
@@ -57,9 +59,14 @@ func cutAddress(s string) (name, msg string, ok bool) {
 
 func decode(text string) ai.Final {
 	parsed := member.Parse(text, "invite", "spawn", "use")
-	out := ai.Final{Text: text, Syntax: &parsed}
+	out := ai.Final{Draft: parsed}
 	if tail, ok := strings.CutPrefix(strings.TrimSpace(text), "@use "); ok {
-		out.Selection = strings.TrimSpace(tail)
+		var want execution.Selection
+		if err := json.Unmarshal([]byte(tail), &want); err != nil {
+			out.Invalid = fmt.Errorf("无效的 @use 请求")
+		} else {
+			out.Selection = &want
+		}
 		return out
 	}
 	for _, cmd := range extractDirectives(text) {

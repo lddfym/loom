@@ -13,7 +13,6 @@ type Settings struct {
 	Business   string `json:"business,omitempty"`
 	Conditions string `json:"conditions,omitempty"`
 	Budget     int    `json:"budget,omitempty"`
-	Goal       string `json:"goal"`
 	Owner      string `json:"owner"`
 	Acceptance string `json:"acceptance"`
 	Status     string `json:"status"`
@@ -33,7 +32,6 @@ func (t *Settings) Validate(members map[string]string) error {
 	} else if err != nil {
 		return err
 	}
-	t.Goal = strings.TrimSpace(t.Goal)
 	t.Result = strings.TrimSpace(t.Result)
 	t.Acceptance = strings.TrimSpace(t.Acceptance)
 	if _, ok := members[t.Owner]; t.Owner != "" && !ok {

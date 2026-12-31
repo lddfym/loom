@@ -17,7 +17,7 @@ func TestClosingChildrenDoesNotWakeParent(t *testing.T) {
 	s := h.eng
 	defer s.Close()
 	for i := 0; i < 2; i++ {
-		c, err := h.eng.NewChild(root.ID, session.Settings{}, ".", "")
+		c, err := h.eng.NewChild(root.ID, session.Settings{}, "", ".", "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -48,6 +48,11 @@ func TestInFlightAndRefillAcrossSessions(t *testing.T) {
 		if err := sc.Start(id, "main", "work"); err != nil {
 			t.Fatal(err)
 		}
+		// Publication returns before asynchronous planning. Once admitted,
+		// the first four submissions must be durable even without a Runtime ACK.
+		if i < 4 {
+			waitFor(t, func() bool { return len(d.callbacks) == i+1 })
+		}
 		xs := records(t, h, id)
 		if i < 4 && (len(xs) != 1 || xs[0].State != "submitted") || i >= 4 && len(xs) != 0 {
 			t.Fatal(i, xs)

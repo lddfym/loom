@@ -21,7 +21,7 @@ func TestOwnerHandoffAndGroupIsolation(t *testing.T) {
 	sc := h.eng
 	defer sc.Close()
 	parent := h.newSession(t, p.name)
-	child, err := h.eng.NewChild(parent.ID, session.Settings{Owner: "main"}, ".", "")
+	child, err := h.eng.NewChild(parent.ID, session.Settings{Owner: "main"}, "", ".", "")
 	if err != nil || parent.Agents["main"].ID == child.Agents["main"].ID {
 		t.Fatal(child, err)
 	}
@@ -75,7 +75,7 @@ func TestGroupDepthLimit(t *testing.T) {
 	p := h.newSession(t, "dev")
 	defer h.eng.Scheduler.Close()
 	for level := 2; level <= 4; level++ {
-		q, err := h.eng.NewChild(p.ID, session.Settings{}, ".", "")
+		q, err := h.eng.NewChild(p.ID, session.Settings{}, "", ".", "")
 		if (level == 4) != (err != nil) {
 			t.Fatal(level, err)
 		}
@@ -118,5 +118,42 @@ func TestOptInOwnerHistory(t *testing.T) {
 			t.Fatal(prompt)
 		}
 		h.eng.Close()
+	}
+}
+
+func TestHumanTeamDeliveryAndWithdrawal(t *testing.T) {
+	p := &fakeProvider{name: "dev", respond: func(string, string) string { return "ok" }}
+	h := newHarness(t, p)
+	e := h.eng
+	defer e.Close()
+	s := h.newSession(t, p.name)
+	q, err := e.NewChild(s.ID, session.Settings{Owner: "main"}, "", ".", "")
+	reviewOK(t, err)
+	reviewOK(t, e.Participation(q.ID, q.Agents["main"].ID, "offline"))
+	reviewOK(t, e.Participation(s.ID, s.Agents["reviewer"].ID, "offline"))
+	text := "@reviewer @群[" + q.ID + "] 检查协议"
+	reviewOK(t, e.Send(s.ID, "", text, true))
+	parent, err := e.GetSession(s.ID)
+	reviewOK(t, err)
+	child, err := e.GetSession(q.ID)
+	reviewOK(t, err)
+	if len(parent.History) != 1 || len(child.History) != 0 || len(parent.Deliveries) != 1 || len(child.Deliveries) != 1 || parent.Deliveries[0].MessageID != child.Deliveries[0].MessageID || child.Deliveries[0].Origin != s.ID {
+		t.Fatal(parent, child)
+	}
+	reviewOK(t, e.Withdraw(s.ID, parent.History[0].ID))
+	parent, err = e.GetSession(s.ID)
+	reviewOK(t, err)
+	child, err = e.GetSession(q.ID)
+	reviewOK(t, err)
+	if len(parent.History)+len(parent.Deliveries)+len(child.Deliveries) != 0 {
+		t.Fatal(parent, child)
+	}
+	reviewOK(t, e.Participation(q.ID, q.Agents["main"].ID, "online"))
+	reviewOK(t, e.Send(s.ID, "", text, true))
+	waitFor(t, func() bool { return !e.Active(q.ID) })
+	parent, err = e.GetSession(s.ID)
+	reviewOK(t, err)
+	if e.Withdraw(s.ID, parent.History[0].ID) == nil {
+		t.Fatal("removed committed team input")
 	}
 }

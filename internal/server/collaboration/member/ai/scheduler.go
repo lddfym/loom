@@ -1,9 +1,34 @@
 package ai
 
 import (
+	"time"
+
 	"loom/internal/server/collaboration/member/ai/execution"
 	"loom/internal/server/collaboration/messaging"
 )
+
+type Action uint8
+
+const (
+	Wait Action = iota
+	Prepare
+	Append
+)
+
+// Next is the per-member scheduling decision. Capacity and the final
+// recheck of the same delivery remain with the admission transaction.
+func (a Binding) Next(at time.Time, paused bool, current *execution.Execution, canSteer bool, head *messaging.Delivery, msg *messaging.Message, hint InputHint) Action {
+	if paused || a.IsOffline(at) || head == nil || head.MemberID != a.ID || head.State != "pending" {
+		return Wait
+	}
+	if current == nil {
+		return Prepare
+	}
+	if canSteer && CanAppend(*current, a.Epoch, head, msg, hint) {
+		return Append
+	}
+	return Wait
+}
 
 // FirstInput takes a prefix of one member's pending deliveries. An independent
 // delivery starts a turn and can still receive subsequent continuations.

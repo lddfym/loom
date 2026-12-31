@@ -21,8 +21,8 @@ type PromptData struct {
 // Only eligible text is offered to a policy. The policy can rank IDs,
 // never modify the ledger, grant visibility or replace required inputs.
 type Candidate struct {
-	ID, Text string
-	Seq      int64
+	ID, Text, Author string
+	Seq              int64
 }
 type ContextSelection interface {
 	ID() string
@@ -44,6 +44,10 @@ func SelectContext(p *messaging.Ledger, ids []string, extra Background) (PromptD
 	for _, id := range ids {
 		seen[id] = true
 	}
+	expanded := map[messaging.Block]bool{}
+	for _, id := range ids {
+		expanded[messaging.Block{Type: "reference", MessageID: id}] = true
+	}
 	budget := 64000
 	var expand func(*messaging.Message) error
 	expand = func(m *messaging.Message) error {
@@ -55,18 +59,23 @@ func SelectContext(p *messaging.Ledger, ids []string, extra Background) (PromptD
 			if ref == nil || ref.SessionID != m.SessionID || ref.Seq >= m.Seq {
 				return errors.New("引用不存在或顺序无效")
 			}
-			if seen[b.MessageID] {
+			if expanded[b] {
 				continue
 			}
-			budget -= len(ref.Text)
-			if budget < 0 || len(seen) >= 256 {
+			piece, err := ref.Excerpt(b)
+			if err != nil {
+				return err
+			}
+			expanded[b] = true
+			budget -= len(piece.Text)
+			if budget < 0 || len(expanded) > 256 {
 				return errors.New("引用超出预算")
 			}
 			seen[ref.ID] = true
-			if err := expand(ref); err != nil {
+			if err := expand(&piece); err != nil {
 				return err
 			}
-			data.References = append(data.References, detached(*ref))
+			data.References = append(data.References, detached(piece))
 		}
 		return nil
 	}
@@ -90,14 +99,14 @@ func (b Background) selectBackground(p *messaging.Ledger, messages []messaging.M
 	var current, history []Candidate
 	eligible := map[string]int{}
 	for _, m := range messages {
-		current = append(current, Candidate{m.ID, m.Text, m.Seq})
+		current = append(current, Candidate{m.ID, m.Text, m.Sender + m.SenderSession, m.Seq})
 	}
 	for i, m := range p.History {
 		if m.SessionID != messages[0].SessionID || seen[m.ID] || m.Seq <= b.After || m.Seq >= messages[0].Seq {
 			continue
 		}
 		eligible[m.ID] = i
-		history = append(history, Candidate{m.ID, m.Text, m.Seq})
+		history = append(history, Candidate{m.ID, m.Text, m.Sender + m.SenderSession, m.Seq})
 	}
 	var out []messaging.Message
 	for _, id := range b.Policy.Select(current, history, b.Limit) {

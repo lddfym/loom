@@ -42,7 +42,7 @@ frontmatter 是刻意裁剪的 YAML 子集，只识别四个键，均为 `key: v
 internal/server/knowledge/builtin/*.md  内置（go:embed）
 ```
 
-在 Web 输入框下方选择工作流。切换从下一轮生效，原生线程可用时按原生 ID 恢复。
+在 Web 输入框下方选择工作流。选择作用于当前成员，从下一轮生效。
 
 ## 3. 内置工作流
 
@@ -85,28 +85,13 @@ decisions.md          追加式决策记录：日期、决定、原因、否决�
 
 ## 5. 系统提示如何拼装
 
-`collaboration.BuildSystemPrompt` 生成的稳定文本（顺序固定）：
+Server 在准备首批输入时读取当前成员的工作流。`collaboration/plan.go` 组织材料，再由交互策略的 `Build` 生成系统指令和本轮输入。
 
-```
-You are "<agent>" — <description>.
-<agent persona / 全局 base prompt>
+- `text/v1` 在 [standard/policy.go](../../internal/server/policies/interaction/standard/policy.go) 中组合身份、全局和成员指令、技能、群信息、工作流及工作纪律。工作流选为 `none` 时跳过工作流正文。
+- `hybrid/v2` 复用标准构建逻辑。实际启用发言工具时，再追加[工具协作模板](../../internal/server/policies/interaction/hybrid/prompt.tmpl)。
+- 后续追加沿用当前轮次的策略。新轮次若系统指令摘要变化，Server 会放弃旧原生绑定并按可见历史重建输入。工作流只提供指令，实际工具权限由本轮授权和执行机配置决定。
 
-## Loom session
-Session / Working directory / Agents in this session
-只接收定向消息，交接时写清需要的背景
-
-## Talking to other agents        （仅多 agent）
-@<agent>: <message> 的规则与限制
-
-## Active workflow: <name> (v<version>)
-<description>
-<正文>
-
-## Working discipline
-先验证再断言；持久状态写文件；只追加；读最小切片；冲突时提出更小的改动
-```
-
-每轮执行前重新读取工作流并拼装指令。切换工作流可沿用原生线程。比如 `review` 要求只读评审，实际工具权限仍由本轮授权和执行机配置决定。
+完整分布见[提示词来源](../implementation/CODE-MAP.md#提示词从哪里来)。
 
 ## 6. 写一份新工作流
 

@@ -16,17 +16,18 @@ import (
 	"loom/internal/runtime/harness/claude"
 	"loom/internal/runtime/harness/codex"
 	"loom/internal/server/collaboration/member/ai"
+	"loom/internal/server/policies/interaction/hybrid"
 	"loom/internal/server/transport/mcp"
 )
 
 type probe struct{ authenticated atomic.Int32 }
 
-func (p *probe) BindSender(grant string) ai.Sender {
+func (p *probe) BindSender(grant string) ai.SendingTool {
 	if grant != "fixture-grant" {
-		return nil
+		return ai.SendingTool{}
 	}
 	p.authenticated.Add(1)
-	return func(context.Context, ai.Send) (ai.Receipt, error) { return ai.Receipt{}, nil }
+	return ai.SendingTool{Interaction: "fixture", Send: func(context.Context, ai.Send) (ai.Receipt, error) { return ai.Receipt{}, nil }}
 }
 
 // Opt-in check of native HTTP MCP discovery. Both model endpoints are local.
@@ -38,7 +39,7 @@ func TestCLIDiscovery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			binding := &probe{}
 			var listed atomic.Bool
-			h := mcptransport.New(binding, "Send a message")
+			h := mcptransport.New(binding, map[string]ai.SendTool{"fixture": *hybrid.Policy{}.SendTool()})
 			tools := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				data, _ := io.ReadAll(r.Body)
 				r.Body.Close()

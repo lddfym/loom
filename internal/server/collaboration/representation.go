@@ -15,14 +15,17 @@ type ProjectPost struct {
 	Actor       string `json:"actor"`
 }
 
-func checkGroup(p, q *Session, m messaging.Message) error {
+func checkGroup(p, q *Session, m messaging.Message, recipients []string) error {
 	if q == nil || q.Closed() || p.Closed() || !(p.ParentID == q.ID || q.ParentID == p.ID) ||
-		(m.Sender != p.Agents[p.coordinator()].ID) {
-		return errors.New("仅负责人可向开放的直接父群或子群发送消息")
+		(p.ParentID == q.ID && m.Sender != p.Agents[p.coordinator()].ID) {
+		return errors.New("跨群发送仅支持直接下属团队或由负责人向项目汇报")
+	}
+	if p.ParentID == q.ID && len(recipients) > 0 {
+		return errors.New("向项目汇报时不能混入团队内部收件人")
 	}
 	for _, b := range m.Content {
-		if b.Type == "mention" || b.Type == "group" && b.Group != q.ID || b.Type == "reference" && p.ParentID == q.ID {
-			return errors.New("跨群消息需独立完整，不能混用群内引用或多个收件地址")
+		if b.Type == "reference" || b.Type == "group" && b.Group != q.ID || b.Type == "mention" && p.ParentID == q.ID {
+			return errors.New("跨群消息需独立完整，不能跨群引用或在向项目汇报时混入团队内部地址")
 		}
 	}
 	return nil
@@ -30,18 +33,15 @@ func checkGroup(p, q *Session, m messaging.Message) error {
 
 // A project post is consumed in the owner's single queue. No statement is
 // published in the team session. Only a reference crosses the storage boundary.
-func deliverToOwner(project, team *Session, m messaging.Message) {
+func deliverToOwner(project, team *Session, m messaging.Message, newTurn bool) {
 	name := team.coordinator()
-	team.deliver(m, name, true)
+	team.deliver(m, name, newTurn)
 	team.Delivery(m.ID, team.Agents[name].ID).Origin = project.ID
 }
 
 // The member chooses the audience. The session fixes the representative's
 // signature. Never publish the internal name or the private attempt in P.
 func (team *Session) report(project *Session, m messaging.Message) (messaging.Message, int, bool, error) {
-	if err := checkGroup(team, project, m); err != nil {
-		return messaging.Message{}, 0, false, err
-	}
 	link := ProjectPost{Actor: m.Sender, ExecutionID: m.ExecutionID}
 	m.Sender, m.SenderSession = "", team.ID
 	m.Agent = "团队 " + team.ID[:8]

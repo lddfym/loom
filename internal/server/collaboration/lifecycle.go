@@ -12,17 +12,17 @@ import (
 func (s *Session) coordinator() string { return cmp.Or(s.Owner, s.DefaultAgent) }
 
 // NewChild serializes creation with closing and deletion of the parent.
-func (e *Engine) NewChild(parentID string, settings session.Settings, cwd, wf string) (*Session, error) {
+func (e *Engine) NewChild(parentID string, settings session.Settings, title, cwd, wf string) (*Session, error) {
 	e.Scheduler.mu.Lock()
 	defer e.Scheduler.mu.Unlock()
 	parent, err := e.GetSession(parentID)
 	if err != nil {
 		return nil, err
 	}
-	return e.newChild(parent, settings, cwd, wf)
+	return e.newChild(parent, settings, title, cwd, wf)
 }
 
-func (e *Workspace) newChild(parent *Session, v session.Settings, cwd, wf string) (*Session, error) {
+func (e *Workspace) newChild(parent *Session, v session.Settings, title, cwd, wf string) (*Session, error) {
 	if parent.Closed() {
 		return nil, errors.New("已关闭会话不能添加子会话")
 	}
@@ -54,6 +54,9 @@ func (e *Workspace) newChild(parent *Session, v session.Settings, cwd, wf string
 	}
 	target := cmp.Or(v.Owner, parent.DefaultAgent)
 	members := maps.Clone(parent.Agents)
+	owner := members[target]
+	owner.Workflow = wf
+	members[target] = owner
 	if cwd != "" {
 		a := members[target]
 		a.Cwd = cwd
@@ -61,8 +64,8 @@ func (e *Workspace) newChild(parent *Session, v session.Settings, cwd, wf string
 		members[target] = a
 	}
 	s, err := e.store.CreateSession(SessionSpec{
-		Title: deriveTitle(v.Goal), ParentID: parent.ID, Settings: v, DefaultAgent: target,
-		Members: members, Limit: parent.MaxAgents, Workflow: wf,
+		Title: title, ParentID: parent.ID, Settings: v, DefaultAgent: target,
+		Members: members, Limit: parent.MaxAgents,
 	})
 	if err != nil {
 		return nil, err
@@ -86,7 +89,15 @@ func (e *Workspace) Children(id string) ([]*Session, error) {
 }
 
 func (e *Workspace) saveSettings(id string, v session.Settings, transfer bool) error {
-	return e.store.UpdateSession(id, func(s *Session) error {
+	var parent string
+	if v.Closed() {
+		current, err := e.GetSession(id)
+		if err != nil {
+			return err
+		}
+		parent = current.ParentID
+	}
+	return e.store.UpdatePair(id, parent, func(s, project *Session) error {
 		if err := v.Validate(s.directory()); err != nil {
 			return err
 		}
@@ -100,10 +111,12 @@ func (e *Workspace) saveSettings(id string, v session.Settings, transfer bool) e
 			for i := range s.Triggers {
 				s.Triggers[i].Active = false
 			}
-			for i, a := range s.Approvals {
-				if a.State == "waiting" {
-					s.Approvals[i].State = "expired"
+			s.ExpireApprovals("")
+			if s.ParentID != "" {
+				if project == nil || project.ID != s.ParentID {
+					return errors.New("无法核对项目待审批目标")
 				}
+				project.ExpireApprovals(s.ID)
 			}
 		}
 		next := cmp.Or(v.Owner, s.DefaultAgent)

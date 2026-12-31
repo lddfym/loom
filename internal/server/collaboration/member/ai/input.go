@@ -2,7 +2,6 @@ package ai
 
 import (
 	"errors"
-	"slices"
 	"strings"
 
 	"loom/internal/server/collaboration/member/ai/execution"
@@ -17,7 +16,7 @@ type InputHint struct {
 
 // assignment is constructed only when an AI member consumes the delivery.
 func assignment(m messaging.Message, name string, primary bool, h InputHint) execution.Assignment {
-	j := execution.Assignment{Agent: name, Artifacts: m.Artifacts(), Kind: "prompt", Primary: primary}
+	j := execution.Assignment{Agent: name, Kind: "prompt", Primary: primary}
 	if m.Role != "assistant" {
 		return j
 	}
@@ -65,11 +64,11 @@ func PrepareInput(policy Interaction, p *messaging.Ledger, d *messaging.Delivery
 		}
 		j.Lookup = strings.Join(texts, " ")
 	}
-	for _, m := range data.References {
-		for _, b := range m.Content {
-			if b.Type == "artifact" && !slices.Contains(j.Artifacts, b.Artifact) {
-				j.Artifacts = append(j.Artifacts, b.Artifact)
-			}
+	// Only required inputs and explicit references may grant file access.
+	// Compute this list before a replaceable renderer sees the messages.
+	for _, group := range [][]messaging.Message{data.References, data.Messages} {
+		for _, m := range group {
+			j.Artifacts = append(j.Artifacts, m.Artifacts()...)
 		}
 	}
 	var background []string

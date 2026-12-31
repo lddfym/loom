@@ -2,11 +2,17 @@ package session
 
 import "errors"
 
+var ErrConflict = errors.New("协作设置已被其他人修改，请刷新后重试")
+
 type Policy struct {
-	Depth  int `json:"max_session_depth"`
-	Limit  int `json:"max_auto_deliveries"`
-	Grace  int `json:"offline_grace_seconds"`
-	Recent int `json:"recent_history_limit"`
+	Coordination string `json:"coordination,omitempty"`
+	Revision     uint64 `json:"revision"`
+	Interaction  string `json:"interaction,omitempty"`
+	Selection    string `json:"context_selection,omitempty"`
+	Depth        int    `json:"max_session_depth"`
+	Limit        int    `json:"max_auto_deliveries"`
+	Grace        int    `json:"offline_grace_seconds"`
+	Recent       int    `json:"recent_history_limit"`
 }
 
 func DefaultPolicy() Policy { return Policy{Depth: 3, Limit: 30, Grace: 60} }

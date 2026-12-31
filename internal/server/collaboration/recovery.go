@@ -3,6 +3,7 @@ package collaboration
 import (
 	"errors"
 	"slices"
+	"sync"
 
 	"loom/internal/api/execution"
 )
@@ -19,10 +20,10 @@ type receipts interface {
 
 // Only pending work was never handed to a Runtime. Never infer permission
 // to replay from a missing receipt.
-func (s *Scheduler) restoreExecutions(p *Session) error {
+func (s *Scheduler) restoreExecutions(p *Session, batch *[]recoveryJob) error {
 	r := s.run(p.ID)
 	for _, x := range p.Executions {
-		if x.Config == nil || slices.ContainsFunc(r.items, func(w *work) bool { return w.ID == x.ID }) {
+		if x.Config == nil || s.recovering[x.ID] || slices.ContainsFunc(r.items, func(w *work) bool { return w.ID == x.ID }) {
 			continue
 		}
 		ep, _ := s.workspace.providers[x.Config.Provider].(receipts)
@@ -67,7 +68,7 @@ func (s *Scheduler) restoreExecutions(p *Session) error {
 			if active {
 				state, reason = "running", ""
 				for _, f := range statuses {
-					if *f.Index == 0 && (f.State == "preparing" || f.State == "queued") {
+					if f.Index != nil && *f.Index == 0 && (f.State == "preparing" || f.State == "queued") {
 						state = f.State
 					}
 				}
@@ -97,18 +98,74 @@ func (s *Scheduler) restoreExecutions(p *Session) error {
 		x.PendingID, x.Pending = "", ""
 		_, text := x.Recover(f)
 		w := &work{Execution: x, session: p.ID}
-		if _, err := s.handleResult(w, &TurnResult{Text: text, Outputs: x.Outputs}); err != nil {
-			return err
-		}
-		if needsReview(w.Execution) {
-			r.blocked[x.Agent] = x.ID
-		} else if r.blocked[x.Agent] == x.ID {
-			delete(r.blocked, x.Agent)
-		}
-		ep.Acknowledge(x.ID)
+		out := &TurnResult{Text: text, Outputs: x.Outputs}
+		r.blocked[x.Agent] = x.ID
+		*batch = append(*batch, recoveryJob{w, out, ep})
 	}
 	s.pump(p.ID)
 	return nil
+}
+
+type recoveryJob struct {
+	work   *work
+	result *TurnResult
+	source receipts
+}
+
+// Claim only after the complete scan succeeded. No mutable session from
+// that scan survives into the publication transaction.
+func (s *Scheduler) claimRecovery(batch []recoveryJob) {
+	for _, j := range batch {
+		s.recovering[j.work.ID] = true
+	}
+}
+
+// Recovery uses the same versioned decoder as a live result. A concurrent
+// restore may inspect other lanes while these receipts are being decoded.
+func (s *Scheduler) publishRecoveries(batch []recoveryJob) error {
+	if len(batch) < 2 {
+		return s.recoverMember(batch)
+	}
+	// Preserve the scheduler's per-member order, even across a reconnect.
+	type lane struct{ session, member string }
+	groups := map[lane][]recoveryJob{}
+	for _, j := range batch {
+		k := lane{j.work.session, j.work.MemberID}
+		groups[k] = append(groups[k], j)
+	}
+	var wg sync.WaitGroup
+	failures := make([]error, len(groups))
+	i := 0
+	for _, jobs := range groups {
+		slot := i
+		wg.Go(func() { failures[slot] = s.recoverMember(jobs) })
+		i++
+	}
+	wg.Wait()
+	return errors.Join(failures...)
+}
+
+func (s *Scheduler) recoverMember(batch []recoveryJob) error {
+	var problems error
+	for _, j := range batch {
+		w := j.work
+		final := s.workspace.decodeResult(&w.Execution, j.result)
+		s.mu.Lock()
+		delete(s.recovering, w.ID)
+		r := s.run(w.session)
+		if _, err := s.handleResult(w, j.result, final); err != nil {
+			r.Error = err.Error()
+			problems = errors.Join(problems, err)
+		} else {
+			if !needsReview(w.Execution) && r.blocked[w.Agent] == w.ID {
+				delete(r.blocked, w.Agent)
+			}
+			j.source.Acknowledge(w.ID)
+			s.pump(w.session)
+		}
+		s.mu.Unlock()
+	}
+	return problems
 }
 
 // An operator can unblock a lane after checking the workspace. The original
@@ -117,6 +174,9 @@ func (s *Scheduler) Confirm(id, xid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.runs[id]
+	if s.recovering[xid] {
+		return errors.New("正在提交执行回执")
+	}
 	if r == nil || xid == "" {
 		return errors.New("执行不存在")
 	}

@@ -13,13 +13,13 @@ import (
 func now() *time.Time { t := time.Now().UTC(); return &t }
 
 type batch struct {
-	ctx     context.Context
-	done    chan struct{}
-	sync    bool
-	count   int
-	primary *TurnResult
-	replies []Delegation
-	err     error
+	ctx              context.Context
+	done             chan struct{}
+	sync             bool
+	session, request string
+	primary          *TurnResult
+	replies          []Delegation
+	err              error
 }
 
 type work struct {
@@ -28,15 +28,16 @@ type work struct {
 	grantCtx   context.Context
 	routingErr error
 	execution.Execution
-	thread      Thread
-	reservation string
-	pool        execution.Pool
-	session     string
-	batch       *batch
-	cancel      context.CancelCauseFunc
-	steer       chan protocol.Supplement
-	canSteer    bool
-	text        strings.Builder
+	thread          Thread
+	reservation     string
+	pool            execution.Pool
+	session         string
+	batch           *batch
+	cancel          context.CancelCauseFunc
+	steer           chan protocol.Supplement
+	renderingAppend bool
+	canSteer        bool
+	text            strings.Builder
 }
 
 func (s *Scheduler) save(w *work) error {

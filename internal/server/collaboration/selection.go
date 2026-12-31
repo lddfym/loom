@@ -1,7 +1,6 @@
 package collaboration
 
 import (
-	"encoding/json"
 	"errors"
 
 	"slices"
@@ -39,10 +38,9 @@ func validateSelection(s *Session, o Options, want *execution.Selection) error {
 	return nil
 }
 
-func parseSelection(text string) (*execution.Selection, error) {
-	var want execution.Selection
-	if err := json.Unmarshal([]byte(text), &want); err != nil || strings.TrimSpace(want.Task) == "" {
-		return nil, errors.New("无效的 @use 请求")
+func normalizeSelection(want execution.Selection) (*execution.Selection, error) {
+	if strings.TrimSpace(want.Task) == "" {
+		return nil, errors.New("缺少临时任务")
 	}
 	want.Tools = cleanTags(want.Tools)
 	want.Skills = cleanTags(want.Skills)

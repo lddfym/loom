@@ -42,6 +42,7 @@ type Execution struct {
 }
 
 type Snapshot struct {
+	Coordination, OwnerID                           string            `json:",omitempty"`
 	ContextSelection                                string            `json:",omitempty"`
 	Interaction                                     string            `json:",omitempty"`
 	Members                                         map[string]string `json:",omitempty"`
@@ -57,14 +58,15 @@ type Link struct {
 	Relation    string `json:"relation"`
 }
 type Assignment struct {
-	Lookup                   string   `json:"-"` // Raw retrieval query, never persisted or passed to the harness.
-	Origin                   string   `json:",omitempty"`
-	Links                    []Link   `json:",omitempty"`
-	Artifacts                []string `json:",omitempty"`
-	Agent, Kind, From, Input string
-	Depth                    int
-	Primary                  bool
-	Selection                *Selection `json:",omitempty"`
+	Lookup            string   `json:"-"` // Raw retrieval query, never persisted or passed to the harness.
+	Origin            string   `json:",omitempty"`
+	Links             []Link   `json:",omitempty"`
+	Artifacts         []string `json:",omitempty"`
+	Agent, Kind, From string
+	Input             []protocol.Block `json:"-"`
+	Depth             int
+	Primary           bool
+	Selection         *Selection `json:",omitempty"`
 }
 
 type Selection struct {
@@ -94,7 +96,7 @@ func (x *Execution) Finish(err error, partial string) error {
 		x.Error = err.Error()
 	}
 	if x.FinishedAt != nil {
-		x.Input = ""
+		x.Input = nil
 	}
 	return err
 }

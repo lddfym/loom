@@ -3,6 +3,7 @@ package collaboration
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -31,7 +32,19 @@ func (s *Scheduler) pump(id string) {
 		return
 	}
 	r := s.run(id)
-	order, queues := member.Inboxes(p.pending())
+	pending := p.pending()
+	s.settleRequests(p, r, pending)
+	order, queues := member.Inboxes(pending)
+	for key, w := range s.preparing {
+		if w.session != id {
+			continue
+		}
+		q := queues[w.MemberID]
+		if len(q) == 0 || q[0].MessageID != w.MessageID {
+			delete(s.preparing, key)
+			s.release(w)
+		}
+	}
 	for k, w := range s.waiting {
 		if w.session != id {
 			continue
@@ -57,14 +70,31 @@ func (s *Scheduler) pump(id string) {
 			continue
 		}
 		d := q[0]
-		if r.blocked[name] != "" || a.Offline || p.timedOut(a, time.Now()) || p.Closed() {
-			continue
+		var running *work
+		var current *execution.Execution
+		for _, item := range r.items {
+			if item.MemberID == memberID {
+				running = item
+				current = &item.Execution
+				break
+			}
 		}
-		if i := slices.IndexFunc(r.items, func(w *work) bool { return w.Agent == name }); i >= 0 {
-			s.appendInput(p, r.items[i], d)
+		steer := running != nil && running.canSteer && !running.renderingAppend
+		var msg *messaging.Message
+		if steer {
+			msg = p.Message(d.MessageID)
+		}
+		switch a.Next(time.Now(), p.Closed() || r.blocked[name] != "", current, steer, d, msg, p.InputHints[d.MessageID]) {
+		case ai.Wait:
+			continue
+		case ai.Append:
+			s.appendInput(p, running, d)
 			continue
 		}
 		mid := d.MessageID
+		if s.preparing[mid+"/"+memberID] != nil {
+			continue
+		}
 		ledger, err := s.workspace.inputLedger(p, d)
 		if err != nil {
 			r.Error = err.Error()
@@ -80,13 +110,13 @@ func (s *Scheduler) pump(id string) {
 			b = nil
 		}
 		if b == nil {
-			b = &batch{ctx: s.ctx, count: 1, done: make(chan struct{})}
+			b = &batch{ctx: s.ctx}
 		}
 		w := &work{batch: b, session: id, reservation: mid + "/" + d.MemberID, Execution: execution.Execution{MemberID: d.MemberID, Epoch: a.Epoch, MessageID: mid, RequestID: m.RequestID, CreatedAt: &d.Created, Assignment: execution.Assignment{Agent: name}, State: "pending"}}
 		if old := s.waiting[w.reservation]; old != nil {
 			w.pool = old.pool
 		}
-		plan, wait, err := s.prepareTurn(p, w, ledger, q)
+		job, wait, err := s.reserve(p, w)
 		if wait != "" {
 			w.Error = wait
 			r.Agents[name] = w.progress()
@@ -95,70 +125,75 @@ func (s *Scheduler) pump(id string) {
 		}
 		delete(s.waiting, w.reservation)
 		if err != nil {
-			if b.sync || p.InputHints[d.MessageID].Selection != nil {
-				_ = s.workspace.store.UpdateSession(id, func(v *Session) error {
-					del := v.Delivery(d.MessageID, d.MemberID)
-					del.State = "rejected"
-					del.Reason = err.Error()
-					return nil
-				})
-			}
-			s.release(w)
-			r.Error = err.Error()
-			r.Agents[name] = &Progress{State: "pending", Error: err.Error()}
-			if b.sync {
-				s.complete(b, m.RequestID, nil, err)
-			}
+			s.reject(w, p, err)
 			continue
 		}
-		t := plan.task
-		w.ID = NewUUID()
-		w.Resumed = t.ResumeID != ""
-		w.Evidence = plan.evidence
-		w.Config = &execution.Snapshot{Members: p.participants(), Groups: plan.groups, InitWorkspace: t.InitWorkspace, Provider: plan.thread.Provider, Harness: t.Harness, Model: t.Model, Effort: t.Effort, Cwd: t.Cwd, Workflow: p.Workflow, Tools: t.Tools}
-		w.Config.ContextSelection = s.workspace.selection.ID()
-		w.Config.Interaction = s.workspace.interaction.ID()
-		w.Lookup = ""
-		w.State = "submitted"
-		w.SubmittedAt = now()
-		if err = s.save(w); err != nil {
-			s.release(w)
-			r.Error = err.Error()
-			if b.sync {
-				s.complete(b, m.RequestID, nil, err)
-			}
-			continue
-		}
-		ctx, cancel := context.WithCancelCause(b.ctx)
-		w.cancel = cancel
-		w.steer = make(chan protocol.Supplement, 1)
-		r.items = append(r.items, w)
+		job.ids = s.firstInput(q, ledger, p)
+		job.ledger = ledger
+		job.delivery = d
+		s.preparing[w.reservation] = w
+		r.Agents[name] = &Progress{State: "pending"}
 		s.wg.Add(1)
-		go s.execute(ctx, p, w, w.Assignment, plan)
+		go s.prepare(job)
 	}
 }
 
 func (s *Scheduler) appendInput(p *Session, w *work, d *messaging.Delivery) {
-	if !w.canSteer || !ai.CanAppend(w.Execution, p.Agents[w.Agent].Epoch, d, p.Message(d.MessageID), p.InputHints[d.MessageID]) {
+	policy := s.workspace.interactions[w.Config.Interaction]
+	if policy == nil {
 		return
 	}
-	// Never append to a native session whose tool grants have changed.
-	c, err := s.workspace.Catalog()
-	if err != nil {
-		return
-	}
-	profile, err := grants(c, p, p.Agents[d.Agent])
-	if err != nil || !slices.Equal(profile.Tools, w.Config.Tools) {
-		return
-	}
-	data, err := ai.SelectContext(&p.Ledger, []string{d.MessageID}, ai.Background{})
-	if err != nil || len(data.References) > 0 {
-		return
-	}
-	text := s.workspace.interaction.Render(data)
-	if len(text) > 16384 {
-		return
-	}
+	w.renderingAppend = true
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		allowSend := policy.SendTool() != nil
+		data, err := ai.SelectContext(&p.Ledger, []string{d.MessageID}, ai.Background{})
+		var text string
+		if err == nil && len(data.References) == 0 {
+			rendered, files, err := (protocol.Frame{Content: policy.Render(data)}).Body()
+			if err == nil && len(files) == 0 {
+				text = rendered
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		w.renderingAppend = false
+		if s.ctx.Err() != nil || !w.canSteer || w.StopRequested || w.FinishedAt != nil {
+			return
+		}
+		curr, err := s.workspace.GetSession(p.ID)
+		if err != nil {
+			return
+		}
+		_, queues := member.Inboxes(curr.pending())
+		queue := queues[d.MemberID]
+		if len(queue) == 0 {
+			return
+		}
+		if *queue[0] != *d {
+			s.pump(p.ID)
+			return
+		}
+		if text == "" || len(text) > 16384 || curr.Closed() || curr.Policy != p.Policy || !reflect.DeepEqual(curr.Agents, p.Agents) {
+			return
+		}
+		if !ai.CanAppend(w.Execution, curr.Agents[d.Agent].Epoch, d, curr.Message(d.MessageID), curr.InputHints[d.MessageID]) {
+			return
+		}
+		c, err := s.workspace.Catalog()
+		if err != nil {
+			return
+		}
+		profile, err := grants(c, curr, curr.Agents[d.Agent])
+		if err != nil || !slices.Equal(interactionTools(allowSend, profile.Tools), w.Config.Tools) {
+			return
+		}
+		s.commitAppend(curr, w, d, text)
+	}()
+}
+
+func (s *Scheduler) commitAppend(p *Session, w *work, d *messaging.Delivery, text string) {
 	old := w.Execution
 	w.AppendIndex++
 	w.Pending = text
@@ -172,26 +207,73 @@ func (s *Scheduler) appendInput(p *Session, w *work, d *messaging.Delivery) {
 	w.steer <- protocol.Supplement{ID: d.MessageID, Index: w.AppendIndex, Text: text}
 }
 
-func (s *Scheduler) complete(b *batch, request string, out *TurnResult, err error) {
-	if out != nil {
-		b.primary = out
+// A synchronous caller observes the live local work caused by its request.
+// Withdrawal, skipping, retries and fan-out all change the same facts.
+func (s *Scheduler) settleRequests(p *Session, r *Run, pending []*messaging.Delivery) {
+	if len(s.batches) == 0 {
+		return
 	}
-	b.err = errors.Join(b.err, err)
-	b.count--
-	if b.count == 0 {
-		if s.batches[request] == b {
-			delete(s.batches, request)
+	active := map[string]bool{}
+	for _, w := range r.items {
+		active[w.RequestID] = true
+	}
+	if len(pending) > 0 {
+		queued := make(map[string]bool, len(pending))
+		for _, d := range pending {
+			if d.Origin == "" {
+				queued[d.MessageID] = true
+			}
 		}
+		for i := range p.History {
+			m := &p.History[i]
+			if queued[m.ID] {
+				active[m.RequestID] = true
+			}
+		}
+	}
+	for request, b := range s.batches {
+		if b.session != p.ID || active[request] {
+			continue
+		}
+		delete(s.batches, request)
 		if b.primary != nil {
 			b.primary.Delegated = b.replies
+		}
+		if b.err == nil && b.primary == nil && len(b.replies) == 0 && (p.Message(request) == nil || b.ctx.Err() != nil) {
+			b.err = context.Canceled
+		}
+		for _, d := range p.Deliveries {
+			if d.MessageID == request && d.State == "skipped" && b.err == nil {
+				b.err = context.Canceled
+				break
+			}
 		}
 		close(b.done)
 	}
 }
 
+func (b *batch) recordResult(out *TurnResult, err error) {
+	if out != nil {
+		b.primary = out
+	}
+	b.err = errors.Join(b.err, err)
+}
+
 func (s *Scheduler) Restore() error {
+	var batch []recoveryJob
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	err := s.collectRecovery(&batch)
+	if err == nil {
+		s.claimRecovery(batch)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.publishRecoveries(batch)
+}
+
+func (s *Scheduler) collectRecovery(batch *[]recoveryJob) error {
 	all, err := s.workspace.ListSessions()
 	if err != nil {
 		return err
@@ -227,7 +309,7 @@ func (s *Scheduler) Restore() error {
 				return err
 			}
 		}
-		if err := s.restoreExecutions(p); err != nil {
+		if err := s.restoreExecutions(p, batch); err != nil {
 			return err
 		}
 	}

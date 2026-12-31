@@ -23,7 +23,7 @@ func TestReviewEvidenceAndReuse(t *testing.T) {
 	if err := e.SaveCatalog(c); err != nil {
 		t.Fatal(err)
 	}
-	task := session.Settings{Business: "pay-A", Conditions: "渠道=甲", Goal: "verify", Status: "active", Owner: "pay"}
+	task := session.Settings{Business: "pay-A", Conditions: "渠道=甲", Status: "active", Owner: "pay"}
 	create := func(business, wf string) *collaboration.Session {
 		s, err := e.NewSession(context.Background(), collaboration.NewSessionOptions{Cwd: ".", Agent: "pay", Workflow: wf})
 		if err != nil {
@@ -127,7 +127,7 @@ func TestBudgetAndTemporaryGrants(t *testing.T) {
 	if err := e.SaveAgent(s.ID, "main", ai.Binding{Cwd: ".", Profile: "pay"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Scheduler.UpdateSession(s.ID, session.Settings{Goal: "goal", Budget: 1, Owner: "main", Status: "active"}); err != nil {
+	if err := e.Scheduler.UpdateSession(s.ID, session.Settings{Budget: 1, Owner: "main", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	ask := func(q string) (*collaboration.TurnResult, error) {
